@@ -137,8 +137,8 @@ def _nav(title, icon, app_label, model_name):
 
 
 UNFOLD = {
-    "SITE_TITLE": "Bill Munshi Admin",
-    "SITE_HEADER": "Bill Munshi",
+    "SITE_TITLE": "Billmunshi Admin",
+    "SITE_HEADER": "Billmunshi",
     "SITE_URL": "/",
     "SITE_ICON": None,
     "SHOW_HISTORY": True,
@@ -434,8 +434,8 @@ REST_FRAMEWORK = {
 }
 
 SPECTACULAR_SETTINGS = {
-    'TITLE': 'BillMunshi API',
-    'DESCRIPTION': 'BillMunshi API Documentation',
+    'TITLE': 'Billmunshi API',
+    'DESCRIPTION': 'Billmunshi API Documentation',
     'VERSION': '1.0.0',
     'SERVE_INCLUDE_SCHEMA': False,
     'COMPONENT_SPLIT_REQUEST': True,
@@ -467,7 +467,7 @@ EMAIL_BACKEND = env(
 # Legacy ``.env`` fallback for the SendGrid key — only used when the
 # ``EmailSettings`` row hasn't been populated yet.
 SENDGRID_API_KEY = env("SENDGRID_API_KEY", default="")
-DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="Bill Munshi <support@billmunshi.com>")
+DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="Billmunshi <support@billmunshi.com>")
 SERVER_EMAIL = env("SERVER_EMAIL", default=DEFAULT_FROM_EMAIL)
 # Inbox that receives support-chat messages (Correction 51), in addition to
 # the SupportTicketRecipient distribution list managed in admin.

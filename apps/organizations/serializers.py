@@ -189,9 +189,9 @@ class OrgMembershipSerializer(serializers.ModelSerializer):
 
     def _send_welcome_email(self, user, password):
         """Send welcome email with login credentials to new user"""
-        subject = "Welcome to BillMunshi - Your Account Details"
+        subject = "Welcome to Billmunshi - Your Account Details"
         message = f"""
-        Welcome to BillMunshi!
+        Welcome to Billmunshi!
         
         An account has been created for you with the following credentials:
         
@@ -203,7 +203,7 @@ class OrgMembershipSerializer(serializers.ModelSerializer):
         Login URL: {getattr(settings, 'FRONTEND_URL', 'https://billmunshi.com')}
         
         Best regards,
-        The BillMunshi Team
+        The Billmunshi Team
         """
 
         try:
@@ -224,14 +224,14 @@ class OrgMembershipSerializer(serializers.ModelSerializer):
         message = f"""
         Hello {membership.user.email},
         
-        You have been added as a {membership.role.lower()} to the organization "{membership.organization.name}" on BillMunshi.
+        You have been added as a {membership.role.lower()} to the organization "{membership.organization.name}" on Billmunshi.
         
         You can now access the organization's features and collaborate with other team members.
         
         Login to get started: {getattr(settings, 'FRONTEND_URL', 'https://your-domain.com')}/login
         
         Best regards,
-        The BillMunshi Team
+        The Billmunshi Team
         """
 
         try:

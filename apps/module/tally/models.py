@@ -262,7 +262,7 @@ STAGE_PERCENT = {
 class SyncSource(models.TextChoices):
     """Where the master record came from — decides sync direction."""
     TALLY = "tally", "Tally"           # Imported from Tally; already exists there.
-    BILLMUNSHI = "billmunshi", "Bill Munshi"  # User-created here; awaits sync to Tally.
+    BILLMUNSHI = "billmunshi", "Billmunshi"  # User-created here; awaits sync to Tally.
 
 
 class ParentLedger(BaseOrgModel):
