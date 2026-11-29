@@ -192,10 +192,10 @@ def _run(data, document_text=None, page_count=None):
 
     # --- completeness ---------------------------------------------------
     if not data.get("invoiceNumber"):
-        out.append(_finding("no_invoice_number", "No invoice number was found."))
+        out.append(_finding("no_invoice_number", "No invoice number."))
     if not data.get("dateIssued"):
-        out.append(_finding("no_date", "No invoice date was found."))
+        out.append(_finding("no_date", "No invoice date."))
     if not items:
-        out.append(_finding("no_items", "No line items were found."))
+        out.append(_finding("no_items", "No line items."))
 
     return out

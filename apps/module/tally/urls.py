@@ -91,6 +91,7 @@ from .views import (
     organization_tally_data,
     # Setup guide
     tally_setup_guide,
+    public_app_downloads,
     # Bill image scanner
     scan_process,
     # Trash
@@ -110,6 +111,10 @@ app_name = 'tally'
 urlpatterns = [
     # Global (non-org-scoped) Tally setup guide — admin-managed walkthrough
     path('setup-guide/', tally_setup_guide, name='tally-setup-guide'),
+
+    # Public list of published client app builds. Open on purpose: the
+    # marketing footer links to it and has no organization or token.
+    path('app-downloads/', public_app_downloads, name='public-app-downloads'),
 
     # Organization-scoped endpoints (UUID only)
     path('org/<uuid:org_id>/', include([

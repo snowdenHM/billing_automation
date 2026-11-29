@@ -836,9 +836,8 @@ def receipt_bill_analyze(request, org_id):
                 "duplicate_count": len(duplicate_bills),
                 "max_similarity": round(max_similarity, 2),
                 "duplicate_bills": duplicate_warnings,
-                "warning_message": f"⚠️ DUPLICATE DETECTED: Found {len(duplicate_bills)} similar Tally receipt bill(s) in your organization. "
-                                  f"This bill appears to be {round(max_similarity, 1)}% similar to existing bills. "
-                                  "Please review carefully before proceeding to avoid duplicate entries."
+                "warning_message": f"{round(max_similarity, 1)}% similar to "
+                                  f"{len(duplicate_bills)} existing bill(s)."
             })
 
             logger.warning(f"Duplicate Tally receipt bill detected for {bill.bill_munshi_name} - {len(duplicate_bills)} similar bills found")

@@ -45,6 +45,21 @@ ZOHO_CLIENT_ID = env("ZOHO_CLIENT_ID", default="")
 ZOHO_CLIENT_SECRET = env("ZOHO_CLIENT_SECRET", default="")  
 ZOHO_REDIRECT_URL = env("ZOHO_REDIRECT_URL", default="")
 
+# Cashfree Payment Gateway.
+#
+# The live credentials are a ``PaymentGatewayConfig`` row, editable in the
+# Django admin, so keys can be rotated and the environment switched without
+# a deploy. These are only the fallback a fresh deployment uses before that
+# row exists — see apps.subscriptions.services.cashfree.get_gateway_config.
+CASHFREE_APP_ID = env("CASHFREE_APP_ID", default="")
+CASHFREE_SECRET_KEY = env("CASHFREE_SECRET_KEY", default="")
+CASHFREE_WEBHOOK_SECRET = env("CASHFREE_WEBHOOK_SECRET", default="")
+CASHFREE_ENVIRONMENT = env("CASHFREE_ENVIRONMENT", default="SANDBOX")
+CASHFREE_API_VERSION = env("CASHFREE_API_VERSION", default="2026-01-01")
+# 0 disables the webhook replay window. See webhook_timestamp_is_fresh for
+# why it is off by default.
+CASHFREE_WEBHOOK_TOLERANCE_SECONDS = env.int("CASHFREE_WEBHOOK_TOLERANCE_SECONDS", default=0)
+
 
 
 
@@ -116,12 +131,70 @@ SITE_ID = 1
 # that model. Without it every staff account sees every link and discovers
 # the limits of its access by hitting a 403.
 def _admin_url(app_label, model_name):
+    # lazy() rather than reverse_lazy(): unfold stringifies every sidebar
+    # link to work out which one is active, before it checks permissions.
+    # A model another team has not registered yet (or has just removed)
+    # would raise NoReverseMatch there and take the whole admin down, so
+    # an unresolvable link degrades to "" and is hidden by _can below.
+    from django.utils.functional import lazy
+
+    def _resolve():
+        from django.urls import NoReverseMatch, reverse
+        try:
+            return reverse(f"admin:{app_label}_{model_name}_changelist")
+        except NoReverseMatch:
+            return ""
+
+    return lazy(_resolve, str)()
+
+
+def _page_url(url_name):
+    """reverse_lazy for an admin page that is not a model changelist.
+
+    Imported inside the function for the same reason as ``_admin_url``:
+    django.urls must not be imported while settings are still being built.
+    """
     from django.urls import reverse_lazy
-    return reverse_lazy(f"admin:{app_label}_{model_name}_changelist")
+    return reverse_lazy(url_name)
+
+
+def _brand(path):
+    """Lazily resolve a brand asset under STATICFILES_DIRS/admin/brand/.
+
+    Returned as a callable because unfold resolves SITE_ICON/SITE_FAVICONS
+    per request; importing django.templatetags.static at settings-import
+    time would pull in the app registry too early.
+    """
+    def _resolve(request=None):
+        from django.templatetags.static import static
+        return static(f"admin/brand/{path}")
+    return _resolve
+
+
+def _admin_stylesheet(request):
+    """Styles for the two custom admin pages (root dashboard, system page).
+
+    Unfold ships a pruned Tailwind build and this project has no Tailwind
+    step, so those pages are written against the semantic classes in this
+    file instead of utilities that may not exist. Resolved per request so
+    django.templatetags.static is not imported while settings load.
+    """
+    from django.templatetags.static import static
+    return static("admin/css/billmunshi_admin.css")
 
 
 def _can(app_label, model_name):
     def _check(request):
+        from django.apps import apps as _apps
+        from django.contrib import admin as _admin
+        try:
+            model = _apps.get_model(app_label, model_name)
+        except LookupError:
+            return False
+        # Another team owns some of these apps; a model that is not
+        # registered has no changelist to link to.
+        if model not in _admin.site._registry:
+            return False
         return request.user.has_perm(f"{app_label}.view_{model_name}")
     return _check
 
@@ -140,103 +213,193 @@ UNFOLD = {
     "SITE_TITLE": "Billmunshi Admin",
     "SITE_HEADER": "Billmunshi",
     "SITE_URL": "/",
-    "SITE_ICON": None,
+    # Mascot mark beside the wordmark. Two files, not one: the light
+    # artwork carries a warm halo that disappears on a near-black ground.
+    # Unfold 0.44 resolves the light/dark dict itself and swaps them with
+    # the theme toggle.
+    "SITE_ICON": {
+        "light": _brand("mark-light-256.png"),
+        "dark": _brand("mark-dark-256.png"),
+    },
+    # SITE_LOGO is deliberately unset: unfold renders the logo *instead of*
+    # the icon + wordmark pair, which would drop "Billmunshi" from the
+    # sidebar head.
+    "SITE_LOGO": None,
+    "SITE_FAVICONS": [
+        {"href": _brand("favicon-32.png"), "rel": "icon",
+         "sizes": "32x32", "type": "image/png"},
+        {"href": _brand("favicon-192.png"), "rel": "icon",
+         "sizes": "192x192", "type": "image/png"},
+        {"href": _brand("favicon-512.png"), "rel": "apple-touch-icon",
+         "sizes": "512x512", "type": "image/png"},
+    ],
     "SHOW_HISTORY": True,
     "SHOW_VIEW_ON_SITE": True,
     "THEME": None,  # let user toggle
     # Custom root dashboard — see apps/common/admin_dashboard.py.
     # Renders KPI tiles, recent bills, open support tickets.
     "DASHBOARD_CALLBACK": "apps.common.admin_dashboard.dashboard_callback",
+    "BORDER_RADIUS": "6px",
+    "STYLES": [_admin_stylesheet],
+    # Vercel-style palette: a neutral greyscale ground and one restrained
+    # accent. No gradients, no glows — all depth comes from hairline borders.
+    #
+    # `base` is the ground. Unfold spends it as bg-white / bg-base-50 in
+    # light and bg-base-900 / bg-base-950 in dark, so 900 is near-black and
+    # 950 is true black; 200 and 800 are the light and dark hairlines.
+    #
+    # `primary` cannot be greyscale. Unfold writes every interactive accent
+    # as `text-primary-600 dark:text-primary-500`, i.e. 600 must read on
+    # white and 500 must read on near-black — a single grey ramp has no pair
+    # of adjacent steps that does both, and the active sidebar item would
+    # disappear in one theme or the other. So the accent is the blue this
+    # product already standardised on, shaped so that 600 clears 5.6:1 on
+    # white and 500 clears 6.2:1 on #0a0a0a.
     "COLORS": {
+        "base": {
+            "50": "250 250 250",
+            "100": "244 244 245",
+            "200": "228 228 231",
+            "300": "212 212 216",
+            "400": "161 161 170",
+            "500": "113 113 122",
+            "600": "82 82 91",
+            "700": "63 63 70",
+            "800": "39 39 42",
+            "900": "10 10 10",
+            "950": "0 0 0",
+        },
         "primary": {
-            "50": "255 247 237",
-            "100": "255 237 213",
-            "200": "254 215 170",
-            "300": "253 186 116",
-            "400": "251 146 60",
-            "500": "249 115 22",
-            "600": "234 88 12",
-            "700": "194 65 12",
-            "800": "154 52 18",
-            "900": "124 45 18",
-            "950": "67 20 7",
+            "50": "239 246 255",
+            "100": "219 234 254",
+            "200": "186 215 255",
+            "300": "143 189 255",
+            "400": "92 158 255",
+            "500": "50 145 255",
+            "600": "0 98 209",
+            "700": "0 79 174",
+            "800": "0 62 134",
+            "900": "12 52 102",
+            "950": "8 33 66",
         },
     },
     "SIDEBAR": {
         "show_search": True,
         # Keeps the auto-generated "all applications" list as a fallback for
-        # anything not curated below.
+        # anything not curated below — the analysed-bill rows, the token
+        # blacklist, waffle flags and the rest stay one click away.
         "show_all_applications": True,
+        # Ordered by how often an operator opens it. The first three groups
+        # are the day's work and stay expanded; masters and setup are
+        # collapsed because they are touched when onboarding an org, not
+        # daily. Collapsible groups auto-open when the current page is
+        # inside them.
         "navigation": [
             {
-                "title": "Users & Access",
                 "items": [
-                    _nav("Users", "person", "users", "user"),
-                    _nav("Organizations", "domain", "organizations", "organization"),
-                    _nav("Memberships", "group", "organizations", "orgmembership"),
-                    _nav("API keys", "key", "organizations", "organizationapikey"),
+                    {
+                        "title": "Dashboard",
+                        "icon": "dashboard",
+                        "link": _page_url("admin:index"),
+                    },
+                ],
+            },
+            # 1. The day's work: vouchers in the order a bill moves, then
+            #    the queue of people complaining about them.
+            {
+                "title": "Tally vouchers",
+                "items": [
+                    _nav("Purchase", "receipt_long", "tally", "tallyvendorbill"),
+                    _nav("Sales", "point_of_sale", "tally", "tallysalesbill"),
+                    _nav("Journal", "book", "tally", "tallyexpensebill"),
+                    _nav("Payment", "payments", "tally", "tallypaymentbill"),
+                    _nav("Receipt", "request_quote", "tally", "tallyreceiptbill"),
                 ],
             },
             {
-                "title": "Billing",
+                "title": "Zoho bills",
+                "separator": True,
+                "collapsible": True,
                 "items": [
-                    _nav("Plans", "sell", "subscriptions", "plan"),
-                    _nav("Subscriptions", "card_membership", "subscriptions", "subscription"),
-                    _nav("Modules", "widgets", "organizations", "module"),
-                    _nav("Org modules", "tune", "organizations", "organizationmodule"),
+                    _nav("Vendor bills", "receipt_long", "zoho", "vendorbill"),
+                    _nav("Sales bills", "point_of_sale", "zoho", "salesbill"),
+                    _nav("Journal bills", "menu_book", "zoho", "journalbill"),
+                    _nav("Expense bills", "book", "zoho", "expensebill"),
+                    _nav("Payment bills", "payments", "zoho", "paymentbill"),
+                    _nav("Receipt bills", "request_quote", "zoho", "receiptbill"),
                 ],
             },
             {
-                "title": "Tally",
+                "title": "Support desk",
+                "separator": True,
+                "items": [
+                    _nav("Tickets", "help", "support", "supportticket"),
+                    _nav("Messages", "forum", "support", "supportticketmessage"),
+                    _nav("Agents", "support_agent", "support", "supportagent"),
+                    _nav("Access grants", "vpn_key", "support", "supportaccessgrant"),
+                    _nav("Notified emails", "email", "support", "supportticketrecipient"),
+                    _nav("Demo requests", "contact_mail", "common", "demorequest"),
+                ],
+            },
+            # 2. What a voucher is posted against. Opened when onboarding
+            #    an organisation or chasing a mis-mapped ledger, not daily.
+            {
+                "title": "Tally masters & setup",
+                "separator": True,
+                "collapsible": True,
                 "items": [
                     _nav("Tally config", "settings", "tally", "tallyconfig"),
-                    _nav("Purchase vouchers", "receipt", "tally", "tallyvendorbill"),
-                    _nav("Journal entries", "book", "tally", "tallyexpensebill"),
-                    _nav("Payment vouchers", "payments", "tally", "tallypaymentbill"),
-                ],
-            },
-            {
-                "title": "Tally masters",
-                "items": [
                     _nav("Ledgers", "list", "tally", "ledger"),
                     _nav("Parent ledgers", "account_tree", "tally", "parentledger"),
                     _nav("Stock items", "inventory_2", "tally", "stockitem"),
                     _nav("GST rate mapping", "percent", "tally", "gstrateledgermapping"),
-                ],
-            },
-            {
-                "title": "Tally setup",
-                "items": [
-                    _nav("TCP releases", "download", "tally", "tallytcprelease"),
                     _nav("Setup steps", "checklist", "tally", "tallysetupstep"),
+                    _nav("TCP releases", "download", "tally", "tallytcprelease"),
+                    _nav("App releases", "new_releases", "tally", "apprelease"),
                 ],
             },
             {
-                "title": "Zoho",
+                "title": "Zoho masters & setup",
+                "separator": True,
+                "collapsible": True,
                 "items": [
-                    _nav("Vendor bills", "receipt", "zoho", "vendorbill"),
-                    _nav("Expense bills", "book", "zoho", "expensebill"),
-                    _nav("Journal bills", "menu_book", "zoho", "journalbill"),
-                    _nav("Vendors (Zoho)", "person", "zoho", "zohovendor"),
+                    _nav("Credentials", "key", "zoho", "zohocredentials"),
+                    _nav("Vendors", "person", "zoho", "zohovendor"),
+                    _nav("Customers", "groups", "zoho", "zohocustomer"),
                     _nav("Chart of accounts", "list_alt", "zoho", "zohochartofaccount"),
                     _nav("Taxes", "percent", "zoho", "zohotaxes"),
                     _nav("TDS / TCS", "gavel", "zoho", "zohotdstcs"),
-                    _nav("Credentials", "key", "zoho", "zohocredentials"),
                 ],
             },
+            # 3. Who the work belongs to and what they pay for. "Billing"
+            #    used to be a group of its own; a plan is only ever read
+            #    next to the organisation holding it, so the two merged.
             {
-                "title": "Support",
+                "title": "Customers & billing",
+                "separator": True,
+                "collapsible": True,
                 "items": [
-                    _nav("Tickets", "help", "support", "supportticket"),
-                    _nav("Messages", "forum", "support", "supportticketmessage"),
-                    _nav("Recipients", "email", "support", "supportticketrecipient"),
-                    _nav("Demo requests", "contact_mail", "common", "demorequest"),
+                    _nav("Organizations", "domain", "organizations", "organization"),
+                    _nav("Users", "person", "users", "user"),
+                    _nav("Memberships", "group", "organizations", "orgmembership"),
+                    _nav("API keys", "key", "organizations", "organizationapikey"),
+                    _nav("Subscriptions", "card_membership", "subscriptions", "subscription"),
+                    _nav("Plans", "sell", "subscriptions", "plan"),
+                    _nav("Modules", "widgets", "organizations", "module"),
+                    _nav("Org modules", "tune", "organizations", "organizationmodule"),
                 ],
             },
+            # 4. Last: running the platform itself.
             {
-                "title": "Ops",
+                "title": "Ops & system",
+                "separator": True,
+                "collapsible": True,
                 "items": [
                     _nav("Email settings", "mail", "common", "emailsettings"),
+                    _nav("Extraction settings", "document_scanner", "common", "extractionsettings"),
+                    _nav("Maintenance mode", "engineering", "common", "maintenancemode"),
+                    _nav("Social links", "share", "common", "sociallink"),
+                    _nav("Bill activity log", "history", "common", "billactivity"),
                     {
                         "title": "Background jobs",
                         "icon": "settings_backup_restore",
@@ -245,6 +408,14 @@ UNFOLD = {
                         # to check — staff-only is the best gate available.
                         "link": "/admin/rq/",
                         "permission": lambda request: request.user.is_staff,
+                    },
+                    {
+                        "title": "System",
+                        "icon": "monitor_heart",
+                        "link": _page_url("admin_system_dashboard"),
+                        # Host metrics are superuser-only; the view enforces
+                        # the same rule, this only hides a dead-end link.
+                        "permission": lambda request: request.user.is_superuser,
                     },
                 ],
             },

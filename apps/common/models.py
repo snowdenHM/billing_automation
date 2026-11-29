@@ -789,3 +789,39 @@ class MaintenanceMode(models.Model):
     def load(cls):
         obj, _ = cls.objects.get_or_create(pk=cls.SINGLETON_PK)
         return obj
+
+
+class SocialLink(models.Model):
+    """A link in the public footer's icon row, managed from the admin.
+
+    Marketing links change on their own schedule and the people who
+    change them do not deploy, so the row is data rather than markup.
+    Icon-only by design: the footer shows a circle per active row and
+    nothing else, which is why there is no label field — the platform
+    decides both the glyph and the accessible name.
+    """
+
+    class Platform(models.TextChoices):
+        YOUTUBE = "youtube", "YouTube"
+        LINKEDIN = "linkedin", "LinkedIn"
+        X = "x", "X (Twitter)"
+        FACEBOOK = "facebook", "Facebook"
+        INSTAGRAM = "instagram", "Instagram"
+        WHATSAPP = "whatsapp", "WhatsApp"
+
+    platform = models.CharField(max_length=20, choices=Platform.choices, unique=True)
+    url = models.URLField(help_text="Full profile or channel URL.")
+    is_active = models.BooleanField(default=True, help_text="Untick to hide it from the footer.")
+    sort_order = models.PositiveSmallIntegerField(
+        default=0, help_text="Lower numbers come first in the row."
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "platform"]
+        verbose_name = "Social Link"
+        verbose_name_plural = "Social Links"
+
+    def __str__(self):
+        return f"{self.get_platform_display()}{'' if self.is_active else ' (hidden)'}"

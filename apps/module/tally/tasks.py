@@ -241,8 +241,15 @@ def _requeue_analysis(model_class):
 def _screen_document_is_bill(bill, bill_type):
     """Return True when ``bill``'s file looks like a bill worth analysing.
 
-    On a refusal the bill is left in Draft with ``processing_error`` set to
-    the reason, so the operator can see why it stopped and delete it.
+    On a refusal the file is moved to Trash with ``processing_error`` set
+    to the reason (Correction 23). It used to stay on the voucher list as
+    a permanently failed row, which meant every screenshot of a bank
+    statement someone uploaded by mistake had to be deleted by hand, and
+    until it was it inflated the counts on the dashboard.
+
+    Trash and not a hard delete: the file is still recoverable for the
+    retention window, so a genuine bill the classifier got wrong is one
+    "Restore" away rather than gone.
 
     Screening failures (model unreachable, unreadable file) deliberately
     return True — "we could not look" must not block a genuine bill. That
@@ -275,8 +282,8 @@ def _screen_document_is_bill(bill, bill_type):
     detected = (verdict.get('document_type') or 'other').replace('_', ' ')
     detail = verdict.get('reason') or ''
     reason = (
-        f"This looks like a {detected}, not a bill, so it was not analysed. "
-        f"Upload an invoice, bill or receipt — or delete this row."
+        f"This looks like a {detected}, not a bill, so it was not analysed "
+        f"and has been moved to Trash. Restore it from there if this was wrong."
     )
     if detail:
         reason = f"{reason}\n{detail}"
@@ -287,6 +294,15 @@ def _screen_document_is_bill(bill, bill_type):
         verdict.get('confidence') or 0.0,
     )
     mark_processing_error(bill, reason)
+    # After the error is recorded, not before: the row in Trash should
+    # carry the reason it is there.
+    try:
+        bill.move_to_trash()
+    except Exception as exc:  # pragma: no cover - never block on this
+        logger.warning(
+            "[%s] Could not move rejected bill %s to trash (%s: %s)",
+            bill_type, bill.id, type(exc).__name__, exc,
+        )
     return False
 
 

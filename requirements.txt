@@ -76,3 +76,8 @@ urllib3
 # Apache-2.0 code; the model WEIGHTS are Modified OpenRAIL-M, which
 # carries use restrictions — reviewed and accepted for this deployment.
 indra-ocr==1.1.2
+
+# Host metrics for the superuser-only /admin/dashboard/system/ page.
+# Every reading is wrapped — inside a container psutil can raise on
+# cgroup-limited counters — so a missing metric degrades, not a 500.
+psutil==7.2.2

@@ -20,11 +20,35 @@ class PlanSerializer(serializers.ModelSerializer):
             "price",
             "is_active",
             "trial_days",
+            "monthly_bill_quota",
             "modules",
             "created_at",
             "updated_at"
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+
+class PublicPlanSerializer(serializers.ModelSerializer):
+    """The pricing page's view of a plan.
+
+    An explicit field list, not ``exclude``: this serializer is served to
+    anyone on the internet, so a field added to Plan later must not leak
+    by default.
+    """
+
+    class Meta:
+        model = Plan
+        fields = [
+            "code",
+            "name",
+            "description",
+            "price",
+            "billing_cycle",
+            "monthly_bill_quota",
+            "max_users",
+            "trial_days",
+            "features",
+        ]
 
 
 class SubscriptionSerializer(serializers.ModelSerializer):

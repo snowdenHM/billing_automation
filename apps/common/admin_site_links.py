@@ -1,0 +1,35 @@
+"""Admin for the public footer's social links.
+
+In its own module rather than appended to admin.py so concurrent work on
+that file does not collide with this; admin.py imports it at the end.
+"""
+
+from django.contrib import admin
+from django.utils.html import format_html
+from unfold.admin import ModelAdmin as UnfoldModelAdmin
+
+from apps.common.models import SocialLink
+
+
+@admin.register(SocialLink)
+class SocialLinkAdmin(UnfoldModelAdmin):
+    list_display = ("platform", "is_active", "sort_order", "target")
+    list_display_links = ("platform",)
+    list_editable = ("is_active", "sort_order")
+    list_filter = ("is_active",)
+    search_fields = ("platform", "url")
+    ordering = ("sort_order", "platform")
+
+    fieldsets = (
+        ("Link", {
+            "fields": ("platform", "url"),
+            "description": "The footer shows one circular icon per active link, no text.",
+        }),
+        ("Placement", {"fields": ("is_active", "sort_order")}),
+    )
+
+    @admin.display(description="Opens")
+    def target(self, obj):
+        if not obj.url:
+            return "—"
+        return format_html('<a href="{}" target="_blank" rel="noopener">{}</a>', obj.url, obj.url)

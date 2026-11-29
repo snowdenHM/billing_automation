@@ -11,7 +11,7 @@ from rest_framework.response import Response
 from rest_framework_api_key.models import APIKey
 
 from apps.organizations.models import Organization, OrganizationAPIKey, OrgMembership
-from apps.module.tally.models import TallyTcpRelease
+from apps.module.tally.models import AppRelease, TallyTcpRelease
 
 
 class OrganizationTallyDataResponseSerializer(serializers.Serializer):
@@ -39,6 +39,11 @@ class OrganizationTallyDataResponseSerializer(serializers.Serializer):
     tcp_version = serializers.CharField(
         allow_null=True,
         help_text="Version string of the active Tally TCP release. null if no active release."
+    )
+    app_downloads = serializers.ListField(
+        child=serializers.DictField(),
+        help_text="Active client-app releases, one per platform: "
+                  "{platform, label, version, url}. Empty when none is published.",
     )
 
 
@@ -237,6 +242,20 @@ def organization_tally_data(request, org_id):
                 tcp_download_url = request.build_absolute_uri(active_tcp.file.url)
                 tcp_version = active_tcp.version
 
+            # Correction 26: the client app download sits beside the TCP
+            # one. One entry per platform that has an active release, so
+            # the page can offer exactly what exists and nothing more.
+            app_downloads = [
+                {
+                    "platform": rel.platform,
+                    "label": rel.get_platform_display(),
+                    "version": rel.version,
+                    "url": rel.download_url(request),
+                }
+                for rel in AppRelease.objects.filter(is_active=True).order_by("platform")
+                if rel.download_url(request)
+            ]
+
             # Return URLs for each endpoint
             response_data = {
                 "organization": {
@@ -257,6 +276,7 @@ def organization_tally_data(request, org_id):
                 "api_key": f"Authorization:Api-Key {api_key_value}",
                 "tcp_download_url": tcp_download_url,
                 "tcp_version": tcp_version,
+                "app_downloads": app_downloads,
             }
 
             return Response(response_data, status=status.HTTP_200_OK)

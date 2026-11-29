@@ -14,6 +14,9 @@ from apps.common.models import BillActivity
 from apps.common.pagination import DefaultPagination
 from apps.common.services.activity import record_activity
 from apps.common.utils import get_organization_from_request
+from apps.subscriptions.services.quota import (
+    quota_denied_response, record_bills_uploaded,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -449,6 +452,20 @@ def bills_upload_base(
             },
         }, status=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE)
 
+    # Subscription bill quota. Checked here — after the cheap shape and
+    # size checks, before anything is written — so a refusal costs nothing
+    # and leaves no half-uploaded batch behind. The whole batch is refused
+    # when it would cross the limit, for the same reason the file-count
+    # limit above refuses the batch rather than trimming it.
+    quota_denied = quota_denied_response(organization, len(files))
+    if quota_denied is not None:
+        logger.info(
+            "Refused %s upload of %s file(s) for organisation %s: %s",
+            bill_type_label, len(files), organization.id,
+            quota_denied.data.get("error_code"),
+        )
+        return quota_denied
+
     # Track file paths written to storage inside the atomic block so we
     # can delete them if the transaction rolls back. Django's ``FileField``
     # writes the file to disk during ``.save()`` — BEFORE the atomic
@@ -586,6 +603,10 @@ def bills_upload_base(
                     metadata={"file_type": getattr(created, "file_type", "")},
                 )
 
+            # Inside the atomic block: a rollback must un-count these
+            # bills along with the rows themselves.
+            record_bills_uploaded(organization, len(created_bills))
+
             bill_ids_to_enqueue = [
                 str(b.id) for b in created_bills
                 if str(b.id) not in async_pdf_bill_ids
@@ -677,7 +698,7 @@ def bills_upload_base(
 
         if upload_warnings:
             response_data['upload_warnings'] = upload_warnings
-            response_data['warning_message'] = f"📁 FILE WARNING: {len(upload_warnings)} file(s) may be duplicates"
+            response_data['warning_message'] = f"{len(upload_warnings)} file(s) may be duplicates"
 
         return Response(response_data, status=status.HTTP_201_CREATED)
 

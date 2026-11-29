@@ -2310,6 +2310,89 @@ class TallyTcpRelease(models.Model):
         return f"Tally TCP v{self.version}{marker}"
 
 
+class AppRelease(models.Model):
+    """
+    A downloadable Billmunshi client app, offered next to the Tally TCP.
+
+    Correction 26 asked for an app download beside the TCP one. It is a
+    model rather than a setting because the artefact changes on its own
+    schedule and the people who publish it work in the admin, not in the
+    deployment: a new build is an upload, not a release.
+
+    Two ways to point at a build, because they are genuinely different
+    situations: ``file`` for something we host (an .apk, an installer),
+    ``url`` for a store listing we do not host. Exactly one is required.
+    """
+
+    class Platform(models.TextChoices):
+        ANDROID = "android", "Android"
+        IOS = "ios", "iOS"
+        WINDOWS = "windows", "Windows"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False, unique=True)
+    platform = models.CharField(max_length=16, choices=Platform.choices, db_index=True)
+    version = models.CharField(max_length=50, help_text="Semantic version, e.g. '1.2.3'.")
+    file = models.FileField(
+        upload_to="app/releases/",
+        blank=True,
+        null=True,
+        help_text="Upload the build here, or leave empty and give a store URL instead.",
+    )
+    url = models.URLField(
+        blank=True,
+        help_text="External download or store link. Used when no file is uploaded.",
+    )
+    notes = models.TextField(blank=True, help_text="Optional release notes (admin only).")
+    is_active = models.BooleanField(
+        default=False,
+        help_text="One active release per platform. Saving with this checked "
+                  "deactivates the other releases for the same platform.",
+    )
+    uploaded_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="app_releases",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["platform", "-created_at"]
+        verbose_name = "App Release"
+        verbose_name_plural = "App Releases"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["platform", "version"], name="uniq_app_release_platform_version"
+            ),
+        ]
+        indexes = [models.Index(fields=["platform", "is_active", "-created_at"])]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        if not self.file and not self.url:
+            raise ValidationError("Upload a file or give a URL — one of the two is required.")
+
+    def download_url(self, request=None):
+        """Absolute URL to hand a browser, or None if the row has neither."""
+        if self.file:
+            return request.build_absolute_uri(self.file.url) if request else self.file.url
+        return self.url or None
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        if self.is_active:
+            type(self).objects.filter(
+                platform=self.platform, is_active=True
+            ).exclude(pk=self.pk).update(is_active=False)
+
+    def __str__(self):
+        marker = " (active)" if self.is_active else ""
+        return f"{self.get_platform_display()} app v{self.version}{marker}"
+
+
 # =============================================================================
 # Sales Vouchers (Upload + Analysed)
 #

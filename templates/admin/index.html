@@ -3,122 +3,334 @@
 Billmunshi admin dashboard override.
 Populated by `apps.common.admin_dashboard.dashboard_callback`
 (wired via UNFOLD DASHBOARD_CALLBACK).
-Falls back to the stock unfold dashboard when the callback dict
-is missing the expected keys.
+
+Every block guards its own context key, so a section that could not be
+computed leaves a notice and the rest of the page still renders.
+
+The chart canvas is picked up by unfold's bundled Chart.js
+(static/unfold/js/app.js scans for `.chart`), which is why no charting
+dependency is added. Classes come from static/admin/css/billmunshi_admin.css
+— see the note at the top of that file for why this is not Tailwind.
 {% endcomment %}
 {% load i18n %}
 
+{% comment %}Unfold's index extends admin/base.html directly, so the
+branding block has to be repeated here as well as in base_site.{% endcomment %}
+{% block branding %}{% include "admin/_branding.html" %}{% endblock %}
+
 {% block content %}
-  {# --- KPI row --- #}
+<div class="bm-stack">
+
+  {# KPI row #}
   {% if kpi %}
-  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-    {% for card in kpi %}
-      <div class="border border-base-200 dark:border-base-800 bg-white dark:bg-base-900 rounded-lg p-5 shadow-sm">
-        <div class="flex items-start justify-between">
-          <div class="min-w-0">
-            <div class="text-[11px] uppercase tracking-widest text-base-500 dark:text-base-400 font-semibold">
-              {{ card.title }}
-            </div>
-            <div class="mt-2 text-2xl font-extrabold text-base-900 dark:text-white">
-              {{ card.value }}
-            </div>
-            <div class="mt-1 text-xs text-base-500 dark:text-base-400 truncate">
-              {{ card.footer }}
-            </div>
+    <div class="bm-grid" data-cols="6">
+      {% for card in kpi %}
+        <div class="bm-card bm-card-pad">
+          <div class="bm-kpi-top">
+            <div class="bm-kpi-label">{{ card.title }}</div>
+            <span class="material-symbols-outlined bm-kpi-icon">{{ card.icon|default:"insights" }}</span>
           </div>
-          <span class="material-symbols-outlined text-primary-600 dark:text-primary-400 text-2xl shrink-0 ml-2">
-            {{ card.icon|default:"insights" }}
-          </span>
+          <div class="bm-kpi-value{% if card.tone == 'critical' %} bm-t-bad{% elif card.tone == 'warning' %} bm-t-warn{% endif %}">
+            {{ card.value }}
+          </div>
+          <div class="bm-kpi-foot">{{ card.footer }}</div>
+          {% if card.url %}
+            <div style="margin-top:12px"><a class="bm-link" href="{{ card.url }}">Open →</a></div>
+          {% endif %}
         </div>
-        {% if card.url %}
-          <a href="{{ card.url }}"
-             class="mt-3 inline-flex items-center gap-1 text-[12px] font-semibold text-primary-600 dark:text-primary-400 hover:underline">
-            Open
-            <span class="material-symbols-outlined text-sm">arrow_forward</span>
-          </a>
-        {% endif %}
-      </div>
-    {% endfor %}
-  </div>
+      {% endfor %}
+    </div>
   {% endif %}
 
-  <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-    {# --- Recent bills --- #}
-    <div class="lg:col-span-2 border border-base-200 dark:border-base-800 bg-white dark:bg-base-900 rounded-lg overflow-hidden">
-      <div class="px-5 py-3 border-b border-base-200 dark:border-base-800 flex items-center justify-between">
-        <div class="text-sm font-semibold text-base-900 dark:text-white">Recent bills</div>
-        <div class="text-[11px] uppercase tracking-widest text-base-400">Last 10</div>
+  {# Upload trend + analysis outcome #}
+  <div class="bm-grid" data-cols="3">
+    <div class="bm-card bm-card-pad bm-wide">
+      <div class="bm-kpi-top" style="align-items:baseline">
+        <h2 class="bm-kpi-label">Uploads · last {{ upload_chart.days|default:14 }} days</h2>
+        {% if upload_chart %}
+          <div class="bm-tiny bm-muted">
+            {{ upload_chart.total }} bills · {{ upload_chart.tally_total }} Tally ·
+            {{ upload_chart.zoho_total }} Zoho · peak {{ upload_chart.peak }}/day
+          </div>
+        {% endif %}
       </div>
-      <div class="divide-y divide-base-100 dark:divide-base-800">
+      {% if upload_chart.json %}
+        <div class="bm-chart" style="margin-top:16px">
+          <canvas class="chart" data-type="line" data-value="{{ upload_chart.json }}" height="80"></canvas>
+        </div>
+        <div class="bm-legend">
+          <span><span class="bm-dot" data-tone="accent"></span>Tally</span>
+          <span><span class="bm-dot"></span>Zoho</span>
+        </div>
+      {% else %}
+        <div class="bm-card-note">Upload trend unavailable.</div>
+      {% endif %}
+    </div>
+
+    <div class="bm-card bm-card-pad">
+      <h2 class="bm-kpi-label">Analysis · last {{ window_days }} days</h2>
+      {% if analysis.uploaded %}
+        <div class="bm-grid" data-cols="2" style="gap:12px;margin-top:14px">
+          <div class="bm-stat">
+            <div class="bm-stat-value">{{ analysis.uploaded }}</div>
+            <div class="bm-stat-label">uploaded</div>
+          </div>
+          <div class="bm-stat">
+            <div class="bm-stat-value bm-t-ok">{{ analysis.analysed }}</div>
+            <div class="bm-stat-label">analysed</div>
+          </div>
+          <div class="bm-stat">
+            <div class="bm-stat-value{% if analysis.failed %} bm-t-bad{% endif %}">{{ analysis.failed }}</div>
+            <div class="bm-stat-label">failed</div>
+          </div>
+          <div class="bm-stat">
+            <div class="bm-stat-value">{{ analysis.in_flight }}</div>
+            <div class="bm-stat-label">in flight</div>
+          </div>
+        </div>
+        <dl class="bm-kv">
+          {% for f in analysis.per_feed %}
+            <div>
+              <dt class="bm-truncate">{{ f.group }} · {{ f.label }}</dt>
+              <dd>
+                {{ f.analysed }}/{{ f.uploaded }}
+                {% if f.failed %}<span class="bm-t-bad">· {{ f.failed }} failed</span>{% endif %}
+              </dd>
+            </div>
+          {% endfor %}
+        </dl>
+      {% else %}
+        <div class="bm-card-note">No bills uploaded in the last {{ window_days }} days.</div>
+      {% endif %}
+    </div>
+  </div>
+
+  {# Sync outcome + volume per feed #}
+  <div class="bm-grid" data-cols="2">
+    <div class="bm-card">
+      <div class="bm-card-head"><h2>Reached the accounting system · {{ window_days }}d</h2></div>
+      <div class="bm-scroll">
+        <table class="bm-table">
+          <thead>
+            <tr>
+              <th>Feed</th>
+              <th class="bm-r">Bills</th>
+              <th class="bm-r">Synced</th>
+              <th class="bm-r">Rejected</th>
+              <th class="bm-r">Rate</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in sync.rows %}
+              <tr>
+                <td class="bm-strong">{{ r.group }} · {{ r.label }}</td>
+                <td class="bm-r">{{ r.total }}</td>
+                <td class="bm-r">{{ r.done }}</td>
+                <td class="bm-r{% if r.failed %} bm-t-bad{% endif %}">{% if r.failed is None %}—{% else %}{{ r.failed }}{% endif %}</td>
+                <td class="bm-r bm-strong">{% if r.rate is None %}—{% else %}{{ r.rate|floatformat:0 }}%{% endif %}</td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="5" class="bm-card-note">Nothing uploaded in the window.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="bm-card-foot">
+        Tally confirms with a sync callback; a Zoho bill counts as synced once its status is Synced.
+      </div>
+    </div>
+
+    <div class="bm-card">
+      <div class="bm-card-head"><h2>Volume by feed</h2></div>
+      <div class="bm-scroll">
+        <table class="bm-table">
+          <thead>
+            <tr>
+              <th>Feed</th>
+              <th class="bm-r">{{ window_days }}d</th>
+              <th class="bm-r">All time</th>
+              <th class="bm-r">Last upload</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in bill_totals %}
+              <tr>
+                <td>
+                  {% if r.url %}<a class="bm-strong" href="{{ r.url }}">{{ r.group }} · {{ r.label }}</a>
+                  {% else %}<span class="bm-strong">{{ r.group }} · {{ r.label }}</span>{% endif %}
+                </td>
+                <td class="bm-r bm-strong">{{ r.recent }}</td>
+                <td class="bm-r">{{ r.total }}</td>
+                <td class="bm-r bm-small">{{ r.last|date:"d M H:i"|default:"—" }}</td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="4" class="bm-card-note">No bill feeds available.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  {# Per-organization activity #}
+  <div class="bm-card">
+    <div class="bm-card-head"><h2>Busiest organizations · last {{ window_days }} days</h2></div>
+    <div class="bm-scroll">
+      <table class="bm-table">
+        <thead>
+          <tr>
+            <th>Organization</th>
+            <th>Plan</th>
+            <th>Subscription</th>
+            <th class="bm-r">Bills</th>
+            <th class="bm-r">Failed</th>
+            <th class="bm-r">Open tickets</th>
+            <th class="bm-r">Last upload</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for o in org_activity %}
+            <tr>
+              <td>
+                {% if o.url %}<a class="bm-strong" href="{{ o.url }}">{{ o.name }}</a>
+                {% else %}<span class="bm-strong">{{ o.name }}</span>{% endif %}
+                {% if o.status == 'SUSPENDED' %}<span class="bm-pill" data-tone="critical" style="margin-left:8px">suspended</span>{% endif %}
+              </td>
+              <td>{{ o.plan }}</td>
+              <td>
+                <span class="bm-pill" data-tone="{% if o.sub_status == 'ACTIVE' %}ok{% elif o.sub_status == 'TRIAL' %}warning{% elif o.sub_status == 'EXPIRED' or o.sub_status == 'CANCELED' %}critical{% else %}neutral{% endif %}">{{ o.sub_status }}</span>
+              </td>
+              <td class="bm-r bm-strong">{{ o.bills }}</td>
+              <td class="bm-r{% if o.failed %} bm-t-bad{% endif %}">{{ o.failed }}</td>
+              <td class="bm-r{% if o.tickets %} bm-t-warn{% endif %}">{{ o.tickets }}</td>
+              <td class="bm-r bm-small">{{ o.last|date:"d M H:i"|default:"—" }}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="7" class="bm-card-note">No organization uploaded a bill in the last {{ window_days }} days.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  {# Latest uploads · support queue · subscriptions #}
+  <div class="bm-grid" data-cols="3">
+    <div class="bm-card bm-wide">
+      <div class="bm-card-head">
+        <h2>Latest uploads</h2>
+        <span class="bm-kpi-label">Newest first</span>
+      </div>
+      <div class="bm-rows">
         {% for b in recent_bills %}
-          <div class="px-5 py-3 flex items-center justify-between gap-3">
-            <div class="min-w-0">
-              <div class="text-sm font-semibold text-base-900 dark:text-white truncate">
-                {{ b.name }}
-              </div>
-              <div class="mt-0.5 text-[11px] text-base-500 dark:text-base-400 truncate">
-                {{ b.kind }} · {{ b.org|default:"—" }} · {{ b.created_at|date:"d M Y H:i" }}
-              </div>
+          <div class="bm-row">
+            <div class="bm-row-main">
+              <div class="bm-row-title bm-truncate">{{ b.name }}</div>
+              <div class="bm-row-sub bm-truncate">{{ b.feed }} · {{ b.org|default:"—" }} · {{ b.created_at|date:"d M Y H:i" }}</div>
             </div>
-            <div class="flex items-center gap-2 shrink-0">
-              <span class="inline-flex px-2 py-0.5 rounded text-[11px] font-semibold
-                {% if b.status == 'Synced' %}bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300
-                {% elif b.status == 'Verified' %}bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300
-                {% elif b.status == 'Analysed' %}bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300
-                {% else %}bg-base-100 text-base-600 dark:bg-base-800 dark:text-base-300{% endif %}">
-                {{ b.status|default:"—" }}
-              </span>
-              {% if b.tally_synced %}
-                <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-                  <span class="material-symbols-outlined text-[11px]">check</span>
-                  Tally
-                </span>
-              {% endif %}
+            <div class="bm-row-side">
+              {% if b.failed %}<span class="bm-pill" data-tone="critical">error</span>{% endif %}
+              <span class="bm-pill" data-tone="{% if b.status == 'Synced' %}ok{% elif b.status == 'Verified' %}accent{% elif b.status == 'Analysed' %}warning{% else %}neutral{% endif %}">{{ b.status|default:"—" }}</span>
             </div>
           </div>
         {% empty %}
-          <div class="px-5 py-8 text-center text-sm text-base-500 dark:text-base-400">
-            No bills yet.
-          </div>
+          <div class="bm-card-note">No bills yet.</div>
         {% endfor %}
       </div>
     </div>
 
-    {# --- Open support tickets --- #}
-    <div class="border border-base-200 dark:border-base-800 bg-white dark:bg-base-900 rounded-lg overflow-hidden">
-      <div class="px-5 py-3 border-b border-base-200 dark:border-base-800 flex items-center justify-between">
-        <div class="text-sm font-semibold text-base-900 dark:text-white">Open tickets</div>
-        <a href="/admin/support/supportticket/" class="text-[11px] font-semibold text-primary-600 dark:text-primary-400 hover:underline">All</a>
-      </div>
-      <div class="divide-y divide-base-100 dark:divide-base-800">
-        {% for t in open_tickets %}
-          <a href="/admin/support/supportticket/{{ t.id }}/change/"
-             class="block px-5 py-3 hover:bg-base-50 dark:hover:bg-base-950 transition">
-            <div class="text-sm font-semibold text-base-900 dark:text-white truncate">
-              {{ t.subject }}
+    <div class="bm-stack">
+      <div class="bm-card">
+        <div class="bm-card-head">
+          <h2>Support queue</h2>
+          <a class="bm-link" href="/admin/support/supportticket/">All</a>
+        </div>
+        {% if support_health %}
+          <div class="bm-card-pad bm-grid" data-cols="2" style="gap:12px">
+            <div class="bm-stat">
+              <div class="bm-stat-label">Open</div>
+              <div class="bm-stat-value">{{ support_health.open }}</div>
             </div>
-            <div class="mt-0.5 text-[11px] text-base-500 dark:text-base-400 truncate">
-              {{ t.category|default:"—" }} · {{ t.org|default:"—" }} · {{ t.created_at|date:"d M H:i" }}
+            <div class="bm-stat">
+              <div class="bm-stat-label">In progress</div>
+              <div class="bm-stat-value">{{ support_health.in_progress }}</div>
             </div>
-            <div class="mt-1">
-              <span class="inline-flex px-2 py-0.5 rounded text-[10.5px] font-semibold
-                {% if t.status == 'open' %}bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300
-                {% else %}bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300{% endif %}">
-                {{ t.status }}
-              </span>
+            <div class="bm-stat">
+              <div class="bm-stat-label">Unassigned</div>
+              <div class="bm-stat-value{% if support_health.unassigned %} bm-t-warn{% endif %}">{{ support_health.unassigned }}</div>
             </div>
-          </a>
-        {% empty %}
-          <div class="px-5 py-8 text-center text-sm text-base-500 dark:text-base-400">
-            No open tickets.
+            <div class="bm-stat">
+              <div class="bm-stat-label">High priority</div>
+              <div class="bm-stat-value{% if support_health.high %} bm-t-bad{% endif %}">{{ support_health.high }}</div>
+            </div>
           </div>
-        {% endfor %}
+          <div class="bm-card-foot">
+            {{ support_health.new_in_window }} new · {{ support_health.resolved_in_window }} resolved in {{ window_days }}d{% if support_health.oldest_age_days is not None %} · oldest open {{ support_health.oldest_age_days }}d{% endif %}
+          </div>
+          <div class="bm-rows">
+            {% for t in open_tickets %}
+              <a class="bm-row" href="/admin/support/supportticket/{{ t.id }}/change/">
+                <div class="bm-row-main">
+                  <div class="bm-row-title bm-truncate bm-small">{{ t.subject }}</div>
+                  <div class="bm-row-sub bm-truncate">{{ t.age_days }}d · {{ t.org|default:"—" }} · {{ t.assignee|default:"unassigned" }}</div>
+                </div>
+                {% if t.priority == 'high' %}<div class="bm-row-side"><span class="bm-pill" data-tone="critical">high</span></div>{% endif %}
+              </a>
+            {% empty %}
+              <div class="bm-card-note">Queue is empty.</div>
+            {% endfor %}
+          </div>
+        {% else %}
+          <div class="bm-card-note">Support data unavailable.</div>
+        {% endif %}
+      </div>
+
+      <div class="bm-card">
+        <div class="bm-card-head"><h2>Subscriptions</h2></div>
+        {% if subscription_state %}
+          <div class="bm-card-pad bm-grid" data-cols="2" style="gap:12px">
+            <div class="bm-stat">
+              <div class="bm-stat-label">Active</div>
+              <div class="bm-stat-value">{{ subscription_state.active }}</div>
+            </div>
+            <div class="bm-stat">
+              <div class="bm-stat-label">Trial</div>
+              <div class="bm-stat-value">{{ subscription_state.trial }}</div>
+            </div>
+            <div class="bm-stat">
+              <div class="bm-stat-label">Expired</div>
+              <div class="bm-stat-value">{{ subscription_state.expired }}</div>
+            </div>
+            <div class="bm-stat">
+              <div class="bm-stat-label">Past end date</div>
+              <div class="bm-stat-value{% if subscription_state.lapsed %} bm-t-bad{% endif %}">{{ subscription_state.lapsed }}</div>
+            </div>
+          </div>
+          <div class="bm-rows">
+            {% for s in subscription_state.ending %}
+              <div class="bm-row">
+                <div class="bm-row-main">
+                  <div class="bm-row-title bm-truncate bm-small">{{ s.org }}</div>
+                  <div class="bm-row-sub">{{ s.plan }} · {{ s.status }}</div>
+                </div>
+                <div class="bm-row-side bm-tiny bm-t-warn">{{ s.ends_at|date:"d M" }}</div>
+              </div>
+            {% empty %}
+              <div class="bm-card-note">Nothing ends in the next {{ window_days }} days.</div>
+            {% endfor %}
+          </div>
+        {% else %}
+          <div class="bm-card-note">Subscription data unavailable.</div>
+        {% endif %}
       </div>
     </div>
   </div>
 
-  {# Preserve unfold's "recent actions" pane below the custom widgets. #}
-  <div class="mt-8">
-    {{ block.super }}
+  {% comment %}Only the recent-actions pane from unfold's default index.
+  block.super would also re-render the whole application list, which the
+  curated sidebar and "All applications" already cover — it added five
+  thousand pixels of duplicate navigation under the dashboard.{% endcomment %}
+  <div style="margin-top:32px">
+    {% include "unfold/helpers/history.html" %}
   </div>
+</div>
 {% endblock %}

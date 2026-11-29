@@ -7,6 +7,7 @@ from apps.common.views import (
     book_demo_view,
     maintenance_status_view,
 )
+from apps.common.views_site_links import public_social_links
 
 app_name = "common"
 
@@ -17,4 +18,5 @@ urlpatterns = [
     # always lets through — a status endpoint that goes down with the
     # thing it reports on is useless.
     path("maintenance/", maintenance_status_view, name="maintenance-status"),
+    path("site/social-links/", public_social_links, name="public-social-links"),
 ]

@@ -1,0 +1,9 @@
+{% comment %}
+One key/value line in a .bm-dl list. Expects `k`, `v`, optional `tone`.
+Tested for None/"" rather than falsiness: a genuine 0 is a reading, not a
+missing metric, and `|default` would print it as an em dash.
+{% endcomment %}
+<div>
+  <dt>{{ k }}</dt>
+  <dd{% if tone %} data-tone="{{ tone }}"{% endif %}>{% if v is None or v == "" %}—{% else %}{{ v }}{% endif %}</dd>
+</div>

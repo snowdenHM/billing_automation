@@ -1,0 +1,17 @@
+{% comment %}
+One usage bar. Expects `g` = {label, percent, detail, tone}.
+Tone carries meaning — a disk at 94% must not look like one at 12% — which
+is why these three keep colour in an otherwise greyscale theme.
+{% endcomment %}
+<div class="bm-stat">
+  <div class="bm-gauge-top">
+    <span class="bm-kpi-label bm-truncate">{{ g.label }}</span>
+    <span class="bm-gauge-value{% if g.tone == 'critical' %} bm-t-bad{% elif g.tone == 'warning' %} bm-t-warn{% endif %}">
+      {% if g.percent is None %}—{% else %}{{ g.percent }}%{% endif %}
+    </span>
+  </div>
+  <div class="bm-bar">
+    <div class="bm-bar-fill" data-tone="{{ g.tone }}" style="width: {% if g.percent is None %}0{% else %}{{ g.percent }}{% endif %}%"></div>
+  </div>
+  {% if g.detail %}<div class="bm-gauge-detail bm-truncate">{{ g.detail }}</div>{% endif %}
+</div>

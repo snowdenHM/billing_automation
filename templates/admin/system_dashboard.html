@@ -1,0 +1,284 @@
+{% extends "admin/base_site.html" %}
+{% comment %}
+System dashboard — rendered by apps.common.admin_system.system_dashboard.
+Superuser-only; the view enforces that, this template only draws it.
+Every section is a {value, error} probe, so a dead service shows a notice
+in its own card instead of blanking the page.
+Classes come from static/admin/css/billmunshi_admin.css — see the note at
+the top of that file for why this is not written in Tailwind utilities.
+{% endcomment %}
+{% load i18n %}
+
+{% block breadcrumbs %}
+  <div class="px-4 lg:px-8">
+    <div class="container mb-12 mx-auto -my-3">
+      <ul class="flex flex-wrap">
+        {% url 'admin:index' as link %}
+        {% trans 'Home' as name %}
+        {% include 'unfold/helpers/breadcrumb_item.html' with link=link name=name %}
+        {% include 'unfold/helpers/breadcrumb_item.html' with link='' name='System' %}
+      </ul>
+    </div>
+  </div>
+{% endblock %}
+
+{% block content %}
+<div class="bm-stack">
+
+  {# Host gauges + this process. #}
+  <div class="bm-grid" data-cols="4">
+    <div class="bm-card bm-card-pad">
+      <div class="bm-kpi-top">
+        <h2 class="bm-kpi-label">CPU</h2>
+        <span class="material-symbols-outlined bm-kpi-icon">memory</span>
+      </div>
+      <div style="margin-top:14px">
+        {% if cpu.error %}
+          {% include "admin/_system_unavailable.html" with error=cpu.error %}
+        {% else %}
+          {% include "admin/_system_gauge.html" with g=cpu.value.gauge %}
+          <dl class="bm-kv">
+            <div><dt>Cores</dt><dd>{{ cpu.value.logical|default:"—" }} logical / {{ cpu.value.physical|default:"—" }} physical</dd></div>
+            {% if cpu.value.load %}
+              <div><dt>Load avg</dt><dd>{{ cpu.value.load|join:" · " }}</dd></div>
+              <div><dt>Load / core</dt><dd>{{ cpu.value.load_per_core|default:"—" }}</dd></div>
+            {% endif %}
+            {% if cpu.value.freq_current %}
+              <div><dt>Clock</dt><dd>{{ cpu.value.freq_current }}</dd></div>
+            {% endif %}
+          </dl>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="bm-card bm-card-pad">
+      <div class="bm-kpi-top">
+        <h2 class="bm-kpi-label">Memory</h2>
+        <span class="material-symbols-outlined bm-kpi-icon">developer_board</span>
+      </div>
+      <div style="margin-top:14px">
+        {% if memory.error %}
+          {% include "admin/_system_unavailable.html" with error=memory.error %}
+        {% else %}
+          {% include "admin/_system_gauge.html" with g=memory.value.gauge %}
+          <dl class="bm-kv">
+            <div><dt>Total</dt><dd>{{ memory.value.total|default:"—" }}</dd></div>
+            <div><dt>Available</dt><dd>{{ memory.value.available|default:"—" }}</dd></div>
+            {% if memory.value.cached %}<div><dt>Cached</dt><dd>{{ memory.value.cached }}</dd></div>{% endif %}
+          </dl>
+          {% if memory.value.swap_gauge %}
+            <div style="margin-top:16px;padding-top:16px;border-top:1px solid var(--bm-border)">
+              {% include "admin/_system_gauge.html" with g=memory.value.swap_gauge %}
+            </div>
+          {% endif %}
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="bm-card bm-card-pad">
+      <div class="bm-kpi-top">
+        <h2 class="bm-kpi-label">Disk</h2>
+        <span class="material-symbols-outlined bm-kpi-icon">storage</span>
+      </div>
+      <div style="margin-top:14px">
+        {% if disks.error %}
+          {% include "admin/_system_unavailable.html" with error=disks.error %}
+        {% else %}
+          <div class="bm-gauge-list">
+            {% for d in disks.value %}
+              {% if d.error %}
+                <div class="bm-small bm-muted">{{ d.label }} — unavailable ({{ d.error }})</div>
+              {% else %}
+                <div>
+                  {% include "admin/_system_gauge.html" with g=d.gauge %}
+                  <div class="bm-tiny bm-faint bm-truncate" style="margin-top:4px">{{ d.path }} · {{ d.free }} free</div>
+                </div>
+              {% endif %}
+            {% empty %}
+              <div class="bm-small bm-muted">No readable mount points.</div>
+            {% endfor %}
+          </div>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="bm-card bm-card-pad">
+      <div class="bm-kpi-top">
+        <h2 class="bm-kpi-label">Web process</h2>
+        <span class="material-symbols-outlined bm-kpi-icon">terminal</span>
+      </div>
+      {% if process.error %}
+        <div style="margin-top:14px">{% include "admin/_system_unavailable.html" with error=process.error %}</div>
+      {% else %}
+        <div class="bm-kpi-value">{{ process.value.rss }}</div>
+        <div class="bm-kpi-foot">resident · {{ process.value.percent }} of RAM · {{ process.value.cpu_percent }} CPU</div>
+        <dl class="bm-kv">
+          <div><dt>PID</dt><dd>{{ process.value.pid }}</dd></div>
+          <div><dt>Threads</dt><dd>{{ process.value.threads }}</dd></div>
+          <div><dt>Open files</dt><dd>{{ process.value.open_files|default:"—" }}</dd></div>
+          <div><dt>Sockets</dt><dd>{{ process.value.connections|default:"—" }}</dd></div>
+          <div><dt>Uptime</dt><dd>{{ process.value.uptime }}</dd></div>
+        </dl>
+      {% endif %}
+    </div>
+  </div>
+
+  {# Per-core strip — the only place one pinned core is visible. #}
+  {% if cpu.value.per_core %}
+    <div class="bm-card bm-card-pad">
+      <h2 class="bm-kpi-label" style="margin-bottom:16px">Per-core utilisation</h2>
+      <div class="bm-gauge-grid">
+        {% for g in cpu.value.per_core %}
+          {% include "admin/_system_gauge.html" with g=g %}
+        {% endfor %}
+      </div>
+    </div>
+  {% endif %}
+
+  {# Host and runtime facts. #}
+  <div class="bm-grid" data-cols="2">
+    <div class="bm-card">
+      <div class="bm-card-head"><h2>Host</h2></div>
+      {% if host.error %}
+        <div class="bm-card-pad">{% include "admin/_system_unavailable.html" with error=host.error %}</div>
+      {% else %}
+        <dl class="bm-dl">
+          {% include "admin/_system_row.html" with k="Hostname" v=host.value.hostname %}
+          {% include "admin/_system_row.html" with k="Operating system" v=host.value.system %}
+          {% include "admin/_system_row.html" with k="Platform" v=host.value.platform %}
+          {% include "admin/_system_row.html" with k="Architecture" v=host.value.machine %}
+          {% include "admin/_system_row.html" with k="Host uptime" v=host.value.host_uptime %}
+          {% include "admin/_system_row.html" with k="Booted" v=host.value.boot_time|date:"d M Y H:i" %}
+          {% include "admin/_system_row.html" with k="Processes" v=host.value.process_count %}
+        </dl>
+      {% endif %}
+    </div>
+
+    <div class="bm-card">
+      <div class="bm-card-head"><h2>Runtime</h2></div>
+      {% if runtime.error %}
+        <div class="bm-card-pad">{% include "admin/_system_unavailable.html" with error=runtime.error %}</div>
+      {% else %}
+        <dl class="bm-dl">
+          {% include "admin/_system_row.html" with k="Python" v=runtime.value.python %}
+          {% include "admin/_system_row.html" with k="Implementation" v=runtime.value.python_impl %}
+          {% include "admin/_system_row.html" with k="Django" v=runtime.value.django %}
+          {% include "admin/_system_row.html" with k="django-unfold" v=runtime.value.unfold %}
+          {% include "admin/_system_row.html" with k="Settings module" v=runtime.value.settings_module %}
+          {% include "admin/_system_row.html" with k="DEBUG" v=runtime.value.debug|yesno:"on,off" tone=runtime.value.debug|yesno:"warning," %}
+          {% include "admin/_system_row.html" with k="Server time" v=runtime.value.server_time|date:"d M Y H:i:s" %}
+          {% include "admin/_system_row.html" with k="Time zone" v=runtime.value.timezone %}
+        </dl>
+      {% endif %}
+    </div>
+  </div>
+
+  {# The two backing services. #}
+  <div class="bm-grid" data-cols="2">
+    <div class="bm-card">
+      <div class="bm-card-head"><h2>Database</h2></div>
+      {% if database.error %}
+        <div class="bm-card-pad">{% include "admin/_system_unavailable.html" with error=database.error %}</div>
+      {% else %}
+        {% if database.value.conn_gauge %}
+          <div class="bm-card-pad" style="border-bottom:1px solid var(--bm-border)">
+            {% include "admin/_system_gauge.html" with g=database.value.conn_gauge %}
+          </div>
+        {% endif %}
+        <dl class="bm-dl">
+          {% include "admin/_system_row.html" with k="Engine" v=database.value.engine %}
+          {% include "admin/_system_row.html" with k="Version" v=database.value.version %}
+          {% include "admin/_system_row.html" with k="Database" v=database.value.name %}
+          {% include "admin/_system_row.html" with k="Host" v=database.value.host %}
+          {% include "admin/_system_row.html" with k="On-disk size" v=database.value.size %}
+          {% include "admin/_system_row.html" with k="Tables" v=database.value.tables %}
+          {% include "admin/_system_row.html" with k="Migrations applied" v=database.value.migrations %}
+          {% include "admin/_system_row.html" with k="Longest active query" v=database.value.longest_query|default:"idle" %}
+        </dl>
+      {% endif %}
+    </div>
+
+    <div class="bm-card">
+      <div class="bm-card-head"><h2>Redis</h2></div>
+      {% if redis.error %}
+        <div class="bm-card-pad">{% include "admin/_system_unavailable.html" with error=redis.error %}</div>
+      {% else %}
+        <dl class="bm-dl">
+          {% include "admin/_system_row.html" with k="Version" v=redis.value.version %}
+          {% include "admin/_system_row.html" with k="Mode" v=redis.value.mode %}
+          {% include "admin/_system_row.html" with k="Uptime" v=redis.value.uptime %}
+          {% include "admin/_system_row.html" with k="Memory used" v=redis.value.used_memory %}
+          {% include "admin/_system_row.html" with k="Memory peak" v=redis.value.peak_memory %}
+          {% include "admin/_system_row.html" with k="Max memory" v=redis.value.maxmemory %}
+          {% include "admin/_system_row.html" with k="Keys" v=redis.value.keys %}
+          {% include "admin/_system_row.html" with k="Clients" v=redis.value.clients %}
+          {% include "admin/_system_row.html" with k="Ops / sec" v=redis.value.ops_per_sec %}
+          {% include "admin/_system_row.html" with k="Keyspace hits" v=redis.value.hits %}
+          {% include "admin/_system_row.html" with k="Keyspace misses" v=redis.value.misses %}
+        </dl>
+      {% endif %}
+    </div>
+  </div>
+
+  {% comment %}Queue depth and workers. A queue with jobs and no worker is
+  what "no bill has been analysed for an hour" looks like.{% endcomment %}
+  <div class="bm-card">
+    <div class="bm-card-head">
+      <h2>Background queues</h2>
+      <a class="bm-link" href="/admin/rq/">RQ dashboard</a>
+    </div>
+    {% if queues.error %}
+      <div class="bm-card-pad">{% include "admin/_system_unavailable.html" with error=queues.error %}</div>
+    {% else %}
+      <div class="bm-scroll">
+        <table class="bm-table">
+          <thead>
+            <tr>
+              <th>Queue</th>
+              <th class="bm-r">Queued</th>
+              <th class="bm-r">Running</th>
+              <th class="bm-r">Deferred</th>
+              <th class="bm-r">Scheduled</th>
+              <th class="bm-r">Failed</th>
+              <th class="bm-r">Finished</th>
+              <th class="bm-r">Workers</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for q in queues.value.queues %}
+              <tr>
+                <td class="bm-strong">{{ q.name }}</td>
+                {% if q.error %}
+                  <td colspan="7" class="bm-small">unavailable — {{ q.error }}</td>
+                {% else %}
+                  <td class="bm-r bm-strong">{{ q.queued }}</td>
+                  <td class="bm-r">{{ q.started }}</td>
+                  <td class="bm-r">{{ q.deferred }}</td>
+                  <td class="bm-r">{{ q.scheduled|default:"0" }}</td>
+                  <td class="bm-r{% if q.failed %} bm-t-bad{% endif %}">{{ q.failed }}</td>
+                  <td class="bm-r">{{ q.finished }}</td>
+                  <td class="bm-r{% if not q.workers %} bm-t-warn{% endif %}">{{ q.workers }}</td>
+                {% endif %}
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="bm-card-foot">
+        <div class="bm-kpi-label" style="margin-bottom:6px">Workers</div>
+        {% for w in queues.value.workers %}
+          <div style="padding:3px 0">
+            <span class="bm-strong bm-small">
+              <span class="bm-dot" data-tone="{% if w.state == 'busy' %}ok{% elif w.state == 'idle' %}neutral{% else %}warning{% endif %}"></span>
+              {{ w.name }}
+            </span>
+            <span class="bm-muted bm-small">— {{ w.state }} · {{ w.queues }} · {{ w.successful }} ok / {{ w.failed }} failed · job {{ w.current }}</span>
+          </div>
+        {% empty %}
+          <div class="bm-t-warn bm-small">No RQ worker is running or heartbeating. Queued bills will not be analysed.</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

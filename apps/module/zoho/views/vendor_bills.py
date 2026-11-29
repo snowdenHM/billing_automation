@@ -853,7 +853,7 @@ def _vendor_bill_upload_legacy(request, org_id):
         # Add file duplicate warnings if any
         if upload_warnings:
             response_data['upload_warnings'] = upload_warnings
-            response_data['warning_message'] = f"📁 FILE WARNING: {len(upload_warnings)} file(s) may be duplicates based on filename/size"
+            response_data['warning_message'] = f"{len(upload_warnings)} file(s) may be duplicates by filename and size"
 
         return Response(response_data, status=status.HTTP_201_CREATED)
 
@@ -1115,9 +1115,8 @@ def vendor_bill_analyze_view(request, org_id, bill_id):
                     "duplicate_count": len(duplicate_bills),
                     "max_similarity": round(max_similarity, 2),
                     "duplicate_bills": duplicate_warnings,
-                    "warning_message": f"⚠️ DUPLICATE DETECTED: Found {len(duplicate_bills)} similar bill(s) in your organization. "
-                                      f"This bill appears to be {round(max_similarity, 1)}% similar to existing bills. "
-                                      "Please review carefully before proceeding to avoid duplicate entries."
+                    "warning_message": f"{round(max_similarity, 1)}% similar to "
+                                      f"{len(duplicate_bills)} existing bill(s)."
                 })
 
                 logger.warning(f"Duplicate bill detected for {bill.billmunshiName} - {len(duplicate_bills)} similar bills found")

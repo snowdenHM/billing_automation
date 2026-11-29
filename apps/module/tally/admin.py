@@ -913,3 +913,50 @@ class TallyReceiptAnalyzedBillAdmin(BaseOrgAdmin):
     readonly_fields = ("created_at",)
     date_hierarchy = "created_at"
     list_per_page = 50
+
+
+# ============================================================================
+# App Release Admin (Correction 26 — client app download beside the TCP)
+# ============================================================================
+
+from .models import AppRelease
+
+
+@admin.register(AppRelease)
+class AppReleaseAdmin(UnfoldModelAdmin):
+    """Manage the downloadable client app offered on the Account Info page."""
+
+    list_display = ("platform", "version", "is_active", "target", "uploaded_by", "created_at")
+    list_display_links = ("version",)
+    list_select_related = ("uploaded_by",)
+    list_filter = ("platform", "is_active")
+    search_fields = ("version", "notes", "url", "uploaded_by__email")
+    list_editable = ("is_active",)
+    ordering = ("platform", "-created_at")
+    readonly_fields = ("id", "uploaded_by", "created_at", "updated_at")
+    list_per_page = 50
+
+    fieldsets = (
+        ("Release", {
+            "fields": ("platform", "version", "file", "url", "notes"),
+            "description": "Upload a build, or leave the file empty and give a store URL.",
+        }),
+        ("Status", {
+            "fields": ("is_active",),
+            "description": "One active release per platform; saving this one deactivates the others.",
+        }),
+        ("Metadata", {"fields": ("id", "uploaded_by", "created_at", "updated_at"), "classes": ("collapse",)}),
+    )
+
+    @admin.display(description="Download")
+    def target(self, obj):
+        url = obj.download_url()
+        if not url:
+            return "—"
+        label = "file" if obj.file else "external link"
+        return format_html('<a href="{}" target="_blank" rel="noopener">{}</a>', url, label)
+
+    def save_model(self, request, obj, form, change):
+        if not change and not obj.uploaded_by:
+            obj.uploaded_by = request.user
+        super().save_model(request, obj, form, change)

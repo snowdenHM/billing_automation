@@ -108,6 +108,9 @@ from .organization_data import organization_tally_data
 # Setup guide
 from .setup_guide import tally_setup_guide
 
+# Public client-app download list (landing page footer)
+from .app_downloads import public_app_downloads
+
 # Bill image scanner (CamScanner-style preprocessing before OCR)
 from .scan import scan_process
 
@@ -193,6 +196,7 @@ __all__ = [
     "move_tally_bills_between_modules_view",
     # Organization data
     "organization_tally_data",
+    "public_app_downloads",
     # Setup guide
     "tally_setup_guide",
     "scan_process",

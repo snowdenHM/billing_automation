@@ -41,6 +41,13 @@ _ALWAYS_ALLOWED = (
     "/media/",
     "/api/v1/auth/",          # an operator must be able to sign in
     "/api/v1/maintenance/",   # the frontend asks "are we down?"
+    # Money arriving is not something we can ask to come back later.
+    # Cashfree retries a failed delivery for about thirty minutes and
+    # then gives up, so a maintenance window longer than that would
+    # leave a customer who has paid without the subscription they paid
+    # for. The endpoint is gated by its HMAC signature, not by session
+    # state, so letting it through costs nothing.
+    "/api/v1/subscriptions/cashfree/webhook/",
 )
 
 #: The Tally connector's own feed, gated separately by a checkbox on the

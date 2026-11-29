@@ -95,6 +95,7 @@ def tally_insights_view(request, org_id):
     week_ago = timezone.now() - timedelta(days=7)
     attention = {"no_party": 0, "flagged": 0, "duplicates": 0, "stale_unsynced": 0}
     stale = []
+    flagged = []
 
     for key, bill_model, analysed, party_field in ALL_SIDES:
         bills = _visible(bill_model).filter(organization=organization)
@@ -108,9 +109,35 @@ def tally_insights_view(request, org_id):
             **{f"{party_field}__isnull": True}
         ).count()
 
-        for b in bills.exclude(analysed_data=None):
-            if (b.analysed_data or {}).get("_extraction_checks"):
-                attention["flagged"] += 1
+        # Counted in the database, not in Python. This used to pull every
+        # bill's whole ``analysed_data`` blob across all five feeds on
+        # every dashboard load, to look at one key — tens of megabytes
+        # for an organization with a few thousand bills. ``has_key`` plus
+        # the empty-array exclusion is the same answer from an index.
+        flagged_rows = (
+            bills.filter(analysed_data__has_key="_extraction_checks")
+            .exclude(analysed_data___extraction_checks=[])
+        )
+        attention["flagged"] += flagged_rows.count()
+
+        # The count on its own was a dead end: it said seven bills needed
+        # a second look and gave no way to find out which. A bounded
+        # sample, with the reason each one was flagged, makes it a
+        # worklist — without putting an advisory back on every bill,
+        # which is what the client asked to be rid of.
+        for b in flagged_rows.order_by("-created_at")[:5]:
+            checks = (b.analysed_data or {}).get("_extraction_checks") or []
+            flagged.append({
+                "module": key,
+                "id": str(b.id),
+                "name": b.bill_munshi_name,
+                "created_at": b.created_at,
+                "reasons": [
+                    c.get("message")
+                    for c in checks
+                    if isinstance(c, dict) and c.get("message")
+                ][:3],
+            })
 
         # Analysed a week ago and still not synced: the queue that
         # quietly grows while everything looks fine.
@@ -149,6 +176,9 @@ def tally_insights_view(request, org_id):
             "position": "payable" if net > 0 else "credit",
         },
         "attention": attention,
+        "flagged_bills": sorted(
+            flagged, key=lambda r: r["created_at"], reverse=True
+        )[:8],
         "stale_unsynced": sorted(stale, key=lambda r: -r["days"])[:8],
         "top_vendors": top(TallyVendorAnalyzedBill, "vendor"),
         "top_customers": top(TallySalesAnalyzedBill, "customer"),

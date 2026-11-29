@@ -17,6 +17,9 @@ from apps.common.pagination import DefaultPagination
 from apps.common.utils import get_organization_from_request
 from apps.common.models import BillActivity
 from apps.common.services.activity import record_activity
+from apps.subscriptions.services.quota import (
+    quota_denied_response, record_bills_uploaded,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +160,17 @@ def zoho_bills_upload_base(
 
     if not files:
         return Response({'error': 'No files provided for upload'}, status=status.HTTP_400_BAD_REQUEST)
+
+    # Subscription bill quota — same check, same place, as the Tally
+    # upload base: after validation, before any write.
+    quota_denied = quota_denied_response(organization, len(files))
+    if quota_denied is not None:
+        logger.info(
+            "Refused %s upload of %s file(s) for organisation %s: %s",
+            label, len(files), organization.id,
+            quota_denied.data.get("error_code"),
+        )
+        return quota_denied
 
     # Track file paths so we can delete orphans if the atomic block
     # rolls back — Django's FileField writes to disk before commit.
@@ -354,6 +368,10 @@ def zoho_bills_upload_base(
                     metadata={"file_type": getattr(created, "fileType", "")},
                 )
 
+            # Inside the atomic block: a rollback must un-count these
+            # bills along with the rows themselves.
+            record_bills_uploaded(organization, len(created_bills))
+
             # Defer enqueue to ``transaction.on_commit`` so jobs only fire
             # after the DB row is truly durable. Prevents ghost jobs on
             # rollback (#9 in the upload audit).
@@ -447,8 +465,8 @@ def zoho_bills_upload_base(
             if upload_warnings:
                 response_data['upload_warnings'] = upload_warnings
                 response_data['warning_message'] = (
-                    f"📁 FILE WARNING: {len(upload_warnings)} file(s) "
-                    "may be duplicates based on filename/size"
+                    f"{len(upload_warnings)} file(s) may be duplicates "
+                    "by filename and size."
                 )
 
             return Response(response_data, status=status.HTTP_201_CREATED)
@@ -744,8 +762,8 @@ def _build_duplicate_warnings(duplicate_bills, max_similarity, bill, label):
         "max_similarity": round(max_similarity, 2),
         "duplicate_bills": warnings,
         "warning_message": (
-            f"⚠️ DUPLICATE DETECTED: {label.capitalize()} Bill '{bill.billmunshiName}' appears to be "
-            f"{round(max_similarity, 1)}% similar to {len(duplicate_bills)} existing bill(s)."
+            f"{bill.billmunshiName} is {round(max_similarity, 1)}% similar to "
+            f"{len(duplicate_bills)} existing bill(s)."
         ),
     }
 
@@ -762,20 +780,20 @@ def _attach_upload_warnings(response_data, upload_warnings, all_duplicate_warnin
 
     if upload_warnings:
         warning_messages.append(
-            f"📁 FILE WARNING: {len(upload_warnings)} file(s) may be duplicates based on filename/size"
+            f"{len(upload_warnings)} file(s) may be duplicates by filename and size"
         )
         response_data['upload_warnings'] = upload_warnings
 
     if all_duplicate_warnings:
         warning_messages.append(
-            f"🔍 CONTENT WARNING: {len(all_duplicate_warnings)} duplicate(s) detected after "
-            f"analyzing {label} bill content"
+            f"{len(all_duplicate_warnings)} duplicate(s) found in the "
+            f"{label} bill content"
         )
         response_data['duplicate_warnings'] = all_duplicate_warnings
 
     response_data.update({
         'total_warnings': warnings_count,
-        'warning_message': " | ".join(warning_messages) + " | Please review carefully before proceeding.",
+        'warning_message': " · ".join(warning_messages),
     })
 
     logger.warning(

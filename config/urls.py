@@ -12,6 +12,7 @@ from django.conf.urls.static import static
 from django.views.generic import RedirectView
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
 from apps.common.views import serve_bill_file
+from apps.common.admin_system import system_dashboard
 
 # Main URL patterns
 urlpatterns = [
@@ -31,13 +32,26 @@ urlpatterns = [
     ),
 
     # Admin
+    #
+    # The system dashboard has to be registered before admin.site.urls or
+    # the catch-all admin URLConf answers first. admin_view() gives it the
+    # admin's login redirect for anonymous/non-staff visitors; the view
+    # itself then refuses anyone who is not a superuser.
+    path(
+        "admin/dashboard/system/",
+        admin.site.admin_view(system_dashboard),
+        name="admin_system_dashboard",
+    ),
+    # Before admin.site.urls for the same reason as the system dashboard:
+    # the admin URLConf ends in a catch-all, so anything registered after
+    # it is answered with a 404 — which is what /admin/rq/ was doing, and
+    # the sidebar link to it was dead.
+    path("admin/rq/", include("django_rq.urls")),
     path("admin/", admin.site.urls),
 
     # API v1 endpoints
     path("api/v1/", include("apps.api.urls")),
 
-    # Background job queue dashboard
-    path("admin/rq/", include("django_rq.urls")),
 ]
 
 # API documentation — development only.

@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from apps.common.permissions import OrganizationAPIKeyOrBearerToken
 from apps.common.utils import get_organization_from_request
 
+from ..ledger_usage import expense_parent_names, ledger_voucher_counts
 from ..models import Ledger, ParentLedger
 from ..serializers import LedgerSerializer, LedgerBulkCreateSerializer
 from .helpers import clean_decimal_value
@@ -58,6 +59,22 @@ class LedgerViewSet(viewsets.GenericViewSet):
     def list(self, request, *args, **kwargs):
         queryset = self.get_queryset()
 
+        # Correction 28: the chart-of-accounts page asks for usage with
+        # ``?with_usage=1``. It is opt-in because it walks every voucher
+        # relation, and the Tally connector — which calls this endpoint
+        # on a schedule and only reads the master fields — should not
+        # pay for a column it never shows.
+        with_usage = str(request.query_params.get("with_usage", "")).lower() in {
+            "1", "true", "yes",
+        }
+        voucher_counts = {}
+        expense_parents = set()
+        if with_usage:
+            organization = self._get_organization()
+            if organization:
+                voucher_counts = ledger_voucher_counts(organization)
+                expense_parents = expense_parent_names(organization)
+
         grouped_ledgers = {}
         for ledger in queryset:
             parent_name = ledger.parent.parent if ledger.parent else "Uncategorized"
@@ -79,6 +96,14 @@ class LedgerViewSet(viewsets.GenericViewSet):
                     "opening_balance": str(ledger.opening_balance),
                     "gst_in": ledger.gst_in,
                     "company": ledger.company,
+                    **(
+                        {
+                            "voucher_count": voucher_counts.get(ledger.id, 0),
+                            "is_expense_ledger": parent_name in expense_parents,
+                        }
+                        if with_usage
+                        else {}
+                    ),
                 }
             )
             grouped_ledgers[parent_name]["ledger_count"] += 1

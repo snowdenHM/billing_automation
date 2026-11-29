@@ -1,0 +1,8 @@
+{% comment %}
+Sidebar wordmark. "Billmunshi" is one word: Bill set bold, munshi lighter.
+Unfold renders SITE_HEADER as escaped text, so the two weights need markup,
+which only a branding-block override can supply.
+{% endcomment %}
+<h1 id="site-name">
+  <a href="{% url 'admin:index' %}" class="bm-wordmark"><strong>Bill</strong><span>munshi</span></a>
+</h1>

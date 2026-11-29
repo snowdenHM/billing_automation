@@ -619,3 +619,5 @@ class MaintenanceModeAdmin(UnfoldModelAdmin):
             obj.started_at = None
             obj.started_by = None
         super().save_model(request, obj, form, change)
+
+from apps.common import admin_site_links  # noqa: F401  (registers SocialLinkAdmin)

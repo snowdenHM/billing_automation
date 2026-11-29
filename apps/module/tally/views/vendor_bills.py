@@ -905,9 +905,8 @@ def vendor_bill_analyze(request, org_id):
                 "duplicate_count": len(duplicate_bills),
                 "max_similarity": round(max_similarity, 2),
                 "duplicate_bills": duplicate_warnings,
-                "warning_message": f"⚠️ DUPLICATE DETECTED: Found {len(duplicate_bills)} similar Tally vendor bill(s) in your organization. "
-                                  f"This bill appears to be {round(max_similarity, 1)}% similar to existing bills. "
-                                  "Please review carefully before proceeding to avoid duplicate entries."
+                "warning_message": f"{round(max_similarity, 1)}% similar to "
+                                  f"{len(duplicate_bills)} existing bill(s)."
             })
 
             logger.warning(f"Duplicate Tally vendor bill detected for {bill.bill_munshi_name} - {len(duplicate_bills)} similar bills found")
@@ -3549,6 +3548,37 @@ def prepare_sync_data(analyzed_bill, organization, cache=None):
             bucket["amount"] += amt
             if rec["rate"]:
                 bucket["rates"].append(rec["rate"])
+
+    # Tax the bill records that no line carries.
+    #
+    # Every GST row in this payload comes from ``line_records``. A bill
+    # whose tax sits only at bill level — a voucher moved here from the
+    # Payment or Journal stack, where tax belongs to the voucher rather
+    # than to its lines — therefore contributes no GST row at all, while
+    # <total_amount> still credits the party the tax. That posts an
+    # unbalanced voucher, and nothing in the payload says so.
+    #
+    # It is not fixed here by inventing rows: picking the ledger would
+    # mean guessing, and a tax posted to the wrong account is worse than
+    # one that did not post. It is reported instead, through the same
+    # ``dropped_amounts`` channel the caller already refuses on, so the
+    # bill stops with a message naming the figure. Opening the bill
+    # recovers the rate onto the lines, and then it syncs.
+    _bucketed = {"igst": Decimal("0.00"), "cgst": Decimal("0.00"), "sgst": Decimal("0.00")}
+    for _b in gst_buckets.values():
+        if _b["type"] in _bucketed:
+            _bucketed[_b["type"]] += _money(_b["amount"])
+    for _type, _posted in _bucketed.items():
+        _recorded = _money(getattr(analyzed_bill, _type, 0))
+        _shortfall = _recorded - _posted
+        # A rupee of slack, matching the reconciliation tolerance used
+        # elsewhere: per-line rounding should not stop a good bill.
+        if _shortfall > Decimal("1.00"):
+            dropped_amounts.append(
+                f"{_type.upper()} {_fmt_money(_shortfall)} is recorded on the bill "
+                f"but not on any line — open the bill and set the GST rate on its "
+                f"line items, then verify it again"
+            )
 
     # Sort GST buckets in a stable, predictable order before flattening:
     # cgst → sgst → igst, ascending by rate so mixed-rate bills read
