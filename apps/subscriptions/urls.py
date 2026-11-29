@@ -8,6 +8,7 @@ from .views import (
     current_subscription_view,
     create_checkout_view,
     cashfree_webhook_view,
+    payment_history_view,
 )
 
 # Setup DRF routers
@@ -24,6 +25,7 @@ urlpatterns = [
     path("plans/public/", public_plans_view, name="public-plans"),
     path("subscriptions/current/", current_subscription_view, name="current-subscription"),
     path("subscriptions/checkout/", create_checkout_view, name="create-checkout"),
+    path("subscriptions/payments/", payment_history_view, name="payment-history"),
     path("subscriptions/cashfree/webhook/", cashfree_webhook_view, name="cashfree-webhook"),
 
     # Organization subscription detail view (uses UUID)

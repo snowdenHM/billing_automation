@@ -21,3 +21,4 @@ __all__ = [
     "create_checkout_view",
     "cashfree_webhook_view",
 ]
+from .payments import payment_history_view  # noqa: F401
