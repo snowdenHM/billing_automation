@@ -11,6 +11,7 @@ its own copy of the matching logic.
 
 import logging
 import re
+from difflib import SequenceMatcher
 
 from apps.common.utils import (
     calculate_string_similarity,
@@ -18,6 +19,12 @@ from apps.common.utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+# How alike two squashed names have to be before they are read as the
+# same party. Tuned against the real mismatches on the production data
+# and against the near-miss pairs that must stay apart ("Sharma Traders"
+# and "Verma Traders"), so moving it is not a free knob.
+SQUASHED_MATCH_RATIO = 0.90
 
 # ---------------------------------------------------------------------------
 # GST extraction helpers
@@ -67,8 +74,37 @@ def _compare_gst(party_gst: str, org_gst: str) -> tuple[bool, bool]:
     return False, False
 
 
+# "M/s." opens a great many Indian invoices and is not part of anyone's
+# name. Left in, it was two leading tokens that no comparison could get
+# past: "M/s. Hostbooks Ltd." never looked like "HostBooks Limited".
+_HONORIFICS = re.compile(
+    r"^\s*(m\s*/?\s*s|messrs|messers)\b[\s.,:-]*",
+    re.IGNORECASE,
+)
+
+
+def _strip_honorific(name: str) -> str:
+    cleaned = _HONORIFICS.sub("", name or "", count=1)
+    return cleaned or (name or "")
+
+
 def _name_words(name: str) -> list[str]:
-    return [w for w in normalize_company_name_enhanced(name).lower().split() if w]
+    return [
+        w
+        for w in normalize_company_name_enhanced(_strip_honorific(name)).lower().split()
+        if w
+    ]
+
+
+def _squashed(name: str) -> str:
+    """The name as one run of letters and digits.
+
+    An invoice that prints "Host Books" and a registration that reads
+    "HostBooks" are the same company; so are "Hostbook" and "HostBooks".
+    Spacing and a dropped character are what OCR and typists get wrong,
+    and neither survives being squashed and compared as a sequence.
+    """
+    return re.sub(r"[^a-z0-9]", "", "".join(_name_words(name)))
 
 
 def _is_short_form(short: list[str], long: list[str]) -> bool:
@@ -101,15 +137,31 @@ def _name_similarity(party_name: str, org_name: str) -> float:
     if not party_name or not org_name:
         return 0.0
     score = calculate_string_similarity(
-        normalize_company_name_enhanced(party_name).lower(),
-        normalize_company_name_enhanced(org_name).lower(),
+        normalize_company_name_enhanced(_strip_honorific(party_name)).lower(),
+        normalize_company_name_enhanced(_strip_honorific(org_name)).lower(),
     )
     if score >= 0.9:
         return score
+
     party_words, org_words = _name_words(party_name), _name_words(org_name)
     short, long = sorted((party_words, org_words), key=len)
     if _is_short_form(short, long):
         return max(score, 0.9)
+
+    # Spacing and single-character slips, which is most of what the real
+    # mismatches turned out to be: "Host Books Private Limited" and
+    # "Hostbook Ltd" against a registration of "HostBooks Limited".
+    #
+    # Deliberately generous, because it is only reached when the two
+    # GST numbers have not already contradicted each other — that check
+    # runs first and stops a different company being adopted on the
+    # strength of a similar name.
+    a, b = _squashed(party_name), _squashed(org_name)
+    if len(a) >= 5 and len(b) >= 5:
+        ratio = SequenceMatcher(None, a, b).ratio()
+        if ratio >= SQUASHED_MATCH_RATIO:
+            return max(score, 0.9)
+
     return score
 
 
@@ -221,8 +273,18 @@ def validate_bill_ownership(
         elif name_sim >= 0.5:
             name_score = 40
 
+        # Two GST numbers that are both present and disagree settle the
+        # question: they are different registrations, whatever the names
+        # look like. The name rules below are deliberately generous about
+        # spacing and typos, and without this a bill billed to a genuinely
+        # different company with a similar name could be adopted on that
+        # generosity alone.
+        gst_conflict = bool(party_gst and org_gst and not partial)
+
         # ── confidence (weighted) ──────────────────────────────────
-        if gst_score > 0 and name_score > 0:
+        if gst_conflict:
+            confidence = 0
+        elif gst_score > 0 and name_score > 0:
             confidence = int(gst_score * 0.7 + name_score * 0.3)
         elif name_score >= 80:
             confidence = name_score
@@ -246,6 +308,9 @@ def validate_bill_ownership(
             reasons.append(
                 f"Partial name match ({int(name_sim * 100)}%): {party_name}"
             )
+
+        if gst_conflict:
+            reasons = [f"GST mismatch: {party_gst} vs {org_gst}"]
 
         if is_valid:
             reason = f"✅ {'; '.join(reasons) or 'Match found'}"
