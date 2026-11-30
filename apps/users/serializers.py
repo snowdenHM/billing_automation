@@ -32,7 +32,11 @@ class OrganizationInfoSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Organization
-        fields = ["id", "name", "slug", "status", "role"]
+        # Correction 8: the profile page edits the company name and GST
+        # number, and it reads them from here. ``unique_name`` was
+        # already being rendered on that page against a payload that
+        # never carried it.
+        fields = ["id", "name", "unique_name", "slug", "status", "gst_number", "role"]
         # Avoid component-name collisions in OpenAPI
         ref_name = "OrganizationInfo"
 
@@ -113,7 +117,7 @@ class UserSerializer(serializers.ModelSerializer):
         qs = (
             Organization.objects
             .filter(memberships__user=user, memberships__is_active=True)
-            .only("id", "name", "slug", "status")
+            .only("id", "name", "unique_name", "slug", "status", "gst_number")
             .distinct()
         )
         # Pass through the same context so get_role() can see request/user

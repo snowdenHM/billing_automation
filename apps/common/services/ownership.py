@@ -67,6 +67,31 @@ def _compare_gst(party_gst: str, org_gst: str) -> tuple[bool, bool]:
     return False, False
 
 
+def _name_words(name: str) -> list[str]:
+    return [w for w in normalize_company_name_enhanced(name).lower().split() if w]
+
+
+def _is_short_form(short: list[str], long: list[str]) -> bool:
+    """Is *short* the opening of *long*, word for word?
+
+    Correction 10: an organisation registered under a short trade name —
+    "HostBooks" — against bills that print the registered one —
+    "HostBooks Technologies" — scored about 0.57 on the word-overlap
+    measure, under the 0.7 the name path needs, so every one of its own
+    bills came back flagged External. The entity suffixes are already
+    gone by this point, so what is left is the trade name, and a name
+    that opens another is the same party under a shorter label.
+
+    Only a leading run counts. "Sharma Traders" and "Verma Traders"
+    share a word but neither opens the other, so they stay apart.
+    """
+    if not short or not long or len(short) >= len(long):
+        return False
+    if len(short[0]) < 3 or sum(len(w) for w in short) < 3:
+        return False
+    return long[: len(short)] == short
+
+
 def _name_similarity(party_name: str, org_name: str) -> float:
     """Similarity score (0–1) using the shared enhanced normaliser.
 
@@ -75,10 +100,17 @@ def _name_similarity(party_name: str, org_name: str) -> float:
     """
     if not party_name or not org_name:
         return 0.0
-    return calculate_string_similarity(
+    score = calculate_string_similarity(
         normalize_company_name_enhanced(party_name).lower(),
         normalize_company_name_enhanced(org_name).lower(),
     )
+    if score >= 0.9:
+        return score
+    party_words, org_words = _name_words(party_name), _name_words(org_name)
+    short, long = sorted((party_words, org_words), key=len)
+    if _is_short_form(short, long):
+        return max(score, 0.9)
+    return score
 
 
 def _base_details(party_name, party_gst, org_name, org_gst):

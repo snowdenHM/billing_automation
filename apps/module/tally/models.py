@@ -647,6 +647,11 @@ class GstRateLedgerMapping(BaseOrgModel):
 
     RATE_CHOICES = [
         (Decimal("0.00"), "0%"),
+        # 0.25% and 3% are the bullion and precious-metal slabs. They are
+        # not part of the four headline rates, so they were missing, and a
+        # jeweller's bill had nowhere to map its tax ledgers.
+        (Decimal("0.25"), "0.25%"),
+        (Decimal("3.00"), "3%"),
         (Decimal("5.00"), "5%"),
         (Decimal("18.00"), "18%"),
         (Decimal("40.00"), "40%"),
@@ -847,11 +852,6 @@ class TallyVendorAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
         UNKNOWN = "Unknown", "Unknown"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False, unique=True)
-    # ``selected_bill`` is 1:1 semantically — one AnalyzedBill per parent
-    # ``TallyVendorBill``. Enforced at DB level via ``UniqueConstraint`` in
-    # ``Meta.constraints`` below so the double-analysis race (sync analyze
-    # button + async RQ job creating twin rows) can no longer create
-    # duplicates. Sync callers should use ``get_or_create`` to be idempotent.
     selected_bill = models.ForeignKey(
         TallyVendorBill, on_delete=models.CASCADE, blank=True, null=True, related_name="analysed_headers"
     )

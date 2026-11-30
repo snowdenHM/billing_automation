@@ -34,6 +34,13 @@ DEFAULT_TALLY_CONFIG_PARENTS = {
     "chart_of_accounts_parents": ["Purchase Accounts", "Direct Expenses"],
     "chart_of_accounts_expense_parents": ["Direct Expenses", "Indirect Expenses"],
     "payment_parents": ["Bank Accounts", "Cash-in-Hand"],
+    # The sales side and the RCM liability were missing, so every new
+    # workspace started with those four cards blank while the purchase
+    # side came pre-filled.
+    "customer_parents": ["Sundry Debtors"],
+    "sales_coa_parents": ["Sales Accounts", "Indirect Incomes"],
+    "receipt_parents": ["Bank Accounts", "Cash-in-Hand"],
+    "rcm_parents": ["Duties & Taxes"],
     "cess_parents": ["Indirect Expenses"],
     "discount_parents": ["Indirect Expenses"],
     "freight_parents": ["Indirect Expenses"],
@@ -41,17 +48,18 @@ DEFAULT_TALLY_CONFIG_PARENTS = {
 }
 
 
-@receiver(post_save, sender="tally.TallyConfig", dispatch_uid="tally_seed_default_config_parents")
-def seed_default_tally_config_parents(sender, instance, created, **kwargs):
-    """Auto-fill standard parent-ledger mappings for a brand-new TallyConfig.
+def fill_empty_config_parents(instance):
+    """Set the standard parent-ledger mappings that are still empty.
 
-    Only runs on creation, and only touches fields that are still empty, so
-    it never clobbers a mapping the user (or an earlier signal run) already
-    set explicitly.
+    Split out of the creation signal so the ledger-master import can call
+    it too. At TallyConfig creation there are no real parent ledgers yet —
+    the ones this writes are placeholders — so a workspace that connects
+    its TCP afterwards needs the mappings filled again once Tally's own
+    groups have arrived.
+
+    Only empty mappings are touched, so a choice anybody made by hand
+    survives every later run.
     """
-    if not created:
-        return
-
     from .models import ParentLedger, SyncSource
 
     organization = instance.organization
@@ -84,3 +92,10 @@ def seed_default_tally_config_parents(sender, instance, created, **kwargs):
             "Failed to seed default TallyConfig parent ledgers for organization %s",
             getattr(organization, "id", None),
         )
+
+
+@receiver(post_save, sender="tally.TallyConfig", dispatch_uid="tally_seed_default_config_parents")
+def seed_default_tally_config_parents(sender, instance, created, **kwargs):
+    """Fill the standard mappings when a TallyConfig is first created."""
+    if created:
+        fill_empty_config_parents(instance)

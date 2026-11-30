@@ -88,7 +88,14 @@ def bills_list_base(request, org_id, bill_model, serializer_class, include_owner
     # select_related keeps the uploader and organization columns from firing
     # a query per row. ``organization`` is needed because the serializer's
     # ownership fields touch obj.organization on every bill.
-    bills = bills.select_related('uploaded_by', 'organization').order_by('-created_at')
+    # ``analysed_headers`` is prefetched because the list now shows the
+    # bill date, which lives on that row — without it the serializer
+    # fires one query per bill on every page.
+    bills = (
+        bills.select_related('uploaded_by', 'organization')
+        .prefetch_related('analysed_headers')
+        .order_by('-created_at')
+    )
 
     # Pagination
     paginator = DefaultPagination()

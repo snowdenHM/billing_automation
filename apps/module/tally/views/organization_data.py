@@ -225,9 +225,13 @@ def organization_tally_data(request, org_id):
             else:
                 base_url = current_url
 
-            # Ensure base_url ends with '/'
-            if not base_url.endswith('/'):
-                base_url += '/'
+            # Correction 9: the Tally TDL config appends its own path to
+            # whatever is pasted into Base URL, so a trailing slash there
+            # produced a double slash in every request it made. The value
+            # handed out has no trailing slash; the sibling endpoint URLs
+            # below are still built off a slashed copy.
+            base_url = base_url.rstrip('/')
+            base_url_joined = f"{base_url}/"
 
             # Resolve the currently active Tally TCP release (admin-managed)
             tcp_download_url = None
@@ -263,16 +267,16 @@ def organization_tally_data(request, org_id):
                     "name": organization.name
                 },
                 "base_url": base_url,
-                "ledgers": f"{base_url}ledgers/",
-                "masters": f"{base_url}masters/",
-                "vendor_bills_sync_external": f"{base_url}vendor-bills/sync_bills/",
-                "expense_bills_sync_external": f"{base_url}expense-bills/sync_bills/",
-                "payment_vouchers_sync_external": f"{base_url}payment-vouchers/sync_bills/",
-                "bill_status_callback": f"{base_url}bills/tally_status/",
+                "ledgers": f"{base_url_joined}ledgers/",
+                "masters": f"{base_url_joined}masters/",
+                "vendor_bills_sync_external": f"{base_url_joined}vendor-bills/sync_bills/",
+                "expense_bills_sync_external": f"{base_url_joined}expense-bills/sync_bills/",
+                "payment_vouchers_sync_external": f"{base_url_joined}payment-vouchers/sync_bills/",
+                "bill_status_callback": f"{base_url_joined}bills/tally_status/",
                 # Tally TCP bridge posts here every 10 minutes; response
                 # is used purely to keep the Account Info health badge
                 # green. Documented for the TDL developer to configure.
-                "health_ping_url": f"{base_url}health/ping/",
+                "health_ping_url": f"{base_url_joined}health/ping/",
                 "api_key": f"Authorization:Api-Key {api_key_value}",
                 "tcp_download_url": tcp_download_url,
                 "tcp_version": tcp_version,

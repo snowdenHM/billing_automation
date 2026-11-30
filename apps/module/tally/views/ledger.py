@@ -207,6 +207,27 @@ class LedgerViewSet(viewsets.GenericViewSet):
                         )
                         continue
 
+            # The parent-ledger mappings are seeded when the TallyConfig
+            # row is created, which happens long before a TCP exists — so
+            # the groups they point at are placeholders, and anything the
+            # defaults could not name stayed empty. Tally's own groups have
+            # just landed, so this is the moment to fill whatever is still
+            # blank. Only empty mappings are touched; a hand-made choice
+            # survives.
+            if created_ledgers:
+                try:
+                    from ..models import TallyConfig
+                    from ..signals import fill_empty_config_parents
+
+                    config = TallyConfig.objects.filter(organization=organization).first()
+                    if config:
+                        fill_empty_config_parents(config)
+                except Exception:
+                    logger.exception(
+                        "Could not fill parent-ledger mappings after import for org %s",
+                        organization.id,
+                    )
+
             response_data = {
                 "success": True,
                 "created_count": len(created_ledgers),
