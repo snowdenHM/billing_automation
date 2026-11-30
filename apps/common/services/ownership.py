@@ -26,6 +26,12 @@ logger = logging.getLogger(__name__)
 # and "Verma Traders"), so moving it is not a free knob.
 SQUASHED_MATCH_RATIO = 0.90
 
+# How alike two GST numbers have to be before a difference between them
+# is read as an OCR misprint rather than as a different registration.
+# Measured on the production data: the organisation's own bills scored
+# 0.67 and above, bills belonging to other companies 0.47 and below.
+GSTIN_MISREAD_RATIO = 0.60
+
 # ---------------------------------------------------------------------------
 # GST extraction helpers
 # ---------------------------------------------------------------------------
@@ -273,13 +279,31 @@ def validate_bill_ownership(
         elif name_sim >= 0.5:
             name_score = 40
 
-        # Two GST numbers that are both present and disagree settle the
-        # question: they are different registrations, whatever the names
-        # look like. The name rules below are deliberately generous about
-        # spacing and typos, and without this a bill billed to a genuinely
-        # different company with a similar name could be adopted on that
-        # generosity alone.
-        gst_conflict = bool(party_gst and org_gst and not partial)
+        # Two GST numbers that are both present and disagree normally
+        # settle the question: they are different registrations, whatever
+        # the names look like. The name rules are deliberately generous
+        # about spacing and typos, and without this a bill billed to a
+        # genuinely different company could be adopted on that generosity.
+        #
+        # Except that a GST number read off a scan is itself something
+        # OCR gets wrong, and it gets it wrong in a recognisable way: a
+        # handful of characters move, the rest of the 15 stay put. On the
+        # production data the organisation's own bills came back as
+        # 06AADCT2940H1ZG and 06AADCK9409H1ZG against a registration of
+        # 06AADCK7940H1ZG — two to six characters out — while bills truly
+        # billed elsewhere differed in nine or ten. The two populations do
+        # not overlap, so a near-miss is read as a misread rather than as
+        # a different taxpayer.
+        #
+        # Only ever when the name already matches outright. A similar
+        # number against a different name is still a conflict.
+        gst_ratio = (
+            SequenceMatcher(None, _clean_gst(party_gst), _clean_gst(org_gst)).ratio()
+            if party_gst and org_gst
+            else 0.0
+        )
+        likely_misread = name_sim >= 0.9 and gst_ratio >= GSTIN_MISREAD_RATIO
+        gst_conflict = bool(party_gst and org_gst and not partial and not likely_misread)
 
         # ── confidence (weighted) ──────────────────────────────────
         if gst_conflict:
@@ -311,6 +335,12 @@ def validate_bill_ownership(
 
         if gst_conflict:
             reasons = [f"GST mismatch: {party_gst} vs {org_gst}"]
+        elif likely_misread:
+            # Said out loud, because the figure on the bill does not
+            # match the one on file and somebody may want to correct it.
+            reasons.append(
+                f"GST {party_gst} read as a misprint of {org_gst}"
+            )
 
         if is_valid:
             reason = f"✅ {'; '.join(reasons) or 'Match found'}"
