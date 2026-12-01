@@ -10,6 +10,7 @@ from io import BytesIO
 
 from PyPDF2 import PdfReader
 from django.conf import settings
+from django.utils import timezone
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.base import ContentFile
 from django.db import transaction
@@ -804,6 +805,10 @@ def process_existing_expense_analysis_data(bill, existing_data, organization):
                 vendor=vendor,
                 bill_no=bill_number,
                 bill_date=bill_date,
+                # Correction 2: today by default — the day the
+                # entry is being made, which is what Tally dates
+                # the voucher by. The operator can change it.
+                voucher_date=timezone.localdate(),
                 igst=igst_val,
                 cgst=cgst_val,
                 sgst=sgst_val,
@@ -1108,6 +1113,12 @@ def update_analyzed_expense_bill_data(analyzed_bill, analyzed_data, organization
             bill_date = parse_expense_bill_date(analyzed_data['bill_date'])
             if bill_date:
                 analyzed_bill.bill_date = bill_date
+        # Correction 2: the date Tally posts the voucher under, saved
+        # beside the date printed on the document.
+        if 'voucher_date' in analyzed_data:
+            voucher_date = parse_expense_bill_date(analyzed_data['voucher_date'])
+            if voucher_date:
+                analyzed_bill.voucher_date = voucher_date
         if 'due_date' in analyzed_data:
             # Empty string / null = explicit clear from the FE.
             raw_due = analyzed_data['due_date']
@@ -1657,6 +1668,11 @@ def get_structured_expense_bill_data(analyzed_bill, organization):
     vendor_ledger = analyzed_bill.vendor
     analyzed_bill_products = analyzed_bill.products.all()
     bill_date_str = analyzed_bill.bill_date.strftime('%d-%m-%Y') if analyzed_bill.bill_date else None
+    voucher_date_str = (
+        (analyzed_bill.voucher_date or analyzed_bill.bill_date).strftime('%d-%m-%Y')
+        if (analyzed_bill.voucher_date or analyzed_bill.bill_date)
+        else None
+    )
     due_date_str = analyzed_bill.due_date.strftime('%d-%m-%Y') if analyzed_bill.due_date else None
     team_slug = organization.name if hasattr(organization, 'name') else str(organization.id)
 
@@ -1696,6 +1712,7 @@ def get_structured_expense_bill_data(analyzed_bill, organization):
         # ---- flat mirror keys the FE reads on verify response ----
         "bill_no": analyzed_bill.bill_no or "",
         "bill_date": bill_date_str,
+        "voucher_date": voucher_date_str,
         "due_date": due_date_str,
         "total_amount": float(analyzed_bill.total or 0),
         "consolidate": bool(getattr(analyzed_bill, "consolidate", False)),
@@ -2077,6 +2094,11 @@ def prepare_expense_sync_data(analyzed_bill, organization):
     bill_date_str = (
         analyzed_bill.bill_date.strftime('%d-%m-%Y') if analyzed_bill.bill_date else None
     )
+    voucher_date_str = (
+        (analyzed_bill.voucher_date or analyzed_bill.bill_date).strftime('%d-%m-%Y')
+        if (analyzed_bill.voucher_date or analyzed_bill.bill_date)
+        else None
+    )
     company_name = organization.name if hasattr(organization, 'name') else str(organization.id)
 
     vendor_name = vendor_ledger.name if vendor_ledger and vendor_ledger.name else "Unknown Vendor"
@@ -2234,6 +2256,7 @@ def prepare_expense_sync_data(analyzed_bill, organization):
         "id": str(analyzed_bill.selected_bill.id),
         "bill_no": analyzed_bill.bill_no or "",
         "bill_date": bill_date_str,
+        "voucher_date": voucher_date_str,
         "voucher_type": "Journal",
         # ``vendor_name`` is the party tag the connector reads
         # (JV.txt:48 -> Set : vPartyName : $vendor_name). The duplicate

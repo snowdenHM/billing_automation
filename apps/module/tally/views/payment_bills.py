@@ -18,6 +18,7 @@ from io import BytesIO
 
 from PyPDF2 import PdfReader
 from django.conf import settings
+from django.utils import timezone
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.files.base import ContentFile
 from django.db import transaction
@@ -916,6 +917,10 @@ def process_existing_payment_analysis_data(bill, existing_data, organization):
                 vendor=vendor,
                 bill_no=bill_number,
                 bill_date=bill_date,
+                # Correction 2: today by default — the day the
+                # entry is being made, which is what Tally dates
+                # the voucher by. The operator can change it.
+                voucher_date=timezone.localdate(),
                 due_date=due_date,
                 igst=igst_val,
                 cgst=cgst_val,
@@ -1240,6 +1245,12 @@ def update_analyzed_payment_bill_data(analyzed_bill, analyzed_data, organization
             bill_date = parse_payment_bill_date(analyzed_data['bill_date'])
             if bill_date:
                 analyzed_bill.bill_date = bill_date
+        # Correction 2: the date Tally posts the voucher under, saved
+        # beside the date printed on the document.
+        if 'voucher_date' in analyzed_data:
+            voucher_date = parse_payment_bill_date(analyzed_data['voucher_date'])
+            if voucher_date:
+                analyzed_bill.voucher_date = voucher_date
         if 'due_date' in analyzed_data:
             # Empty string / null = explicit clear from the FE.
             raw_due = analyzed_data['due_date']
@@ -1749,6 +1760,11 @@ def get_structured_payment_bill_data(analyzed_bill, organization):
     payment_mode_ledger = analyzed_bill.payment_mode
     analyzed_bill_products = analyzed_bill.products.all()
     bill_date_str = analyzed_bill.bill_date.strftime('%d-%m-%Y') if analyzed_bill.bill_date else None
+    voucher_date_str = (
+        (analyzed_bill.voucher_date or analyzed_bill.bill_date).strftime('%d-%m-%Y')
+        if (analyzed_bill.voucher_date or analyzed_bill.bill_date)
+        else None
+    )
     due_date_str = analyzed_bill.due_date.strftime('%d-%m-%Y') if analyzed_bill.due_date else None
     team_slug = organization.name if hasattr(organization, 'name') else str(organization.id)
 
@@ -1776,6 +1792,7 @@ def get_structured_payment_bill_data(analyzed_bill, organization):
         # Flat mirror keys the FE detail hydration reads.
         "bill_no": analyzed_bill.bill_no or "",
         "bill_date": bill_date_str,
+        "voucher_date": voucher_date_str,
         "due_date": due_date_str,
         "total_amount": float(analyzed_bill.total or 0),
         "note": analyzed_bill.note or "",
@@ -2193,6 +2210,11 @@ def prepare_payment_sync_data(analyzed_bill, organization):
     bill_date_str = (
         analyzed_bill.bill_date.strftime('%d-%m-%Y') if analyzed_bill.bill_date else None
     )
+    voucher_date_str = (
+        (analyzed_bill.voucher_date or analyzed_bill.bill_date).strftime('%d-%m-%Y')
+        if (analyzed_bill.voucher_date or analyzed_bill.bill_date)
+        else None
+    )
     company_name = organization.name if hasattr(organization, 'name') else str(organization.id)
 
     # Base URL is configurable so staging/self-hosted deployments
@@ -2436,6 +2458,7 @@ def prepare_payment_sync_data(analyzed_bill, organization):
         "id": str(analyzed_bill.selected_bill.id),
         "bill_no": analyzed_bill.bill_no or "",
         "bill_date": bill_date_str,
+        "voucher_date": voucher_date_str,
         "voucher_type": "Payment",
         # Client Correction 26: never leak the picked vendor's name/GST
         # into the sync XML — the tag is always emitted empty.

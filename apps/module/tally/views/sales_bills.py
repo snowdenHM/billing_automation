@@ -43,6 +43,7 @@ from io import BytesIO
 
 from PyPDF2 import PdfReader
 from django.conf import settings
+from django.utils import timezone
 from django.core.files.base import ContentFile
 from django.db import transaction
 from django.http import HttpResponse
@@ -1066,6 +1067,10 @@ def process_existing_analysis_data(bill, existing_data, organization):
                 customer=customer,
                 bill_no=invoice_number,
                 bill_date=bill_date,
+                # Correction 2: today by default — the day the
+                # entry is being made, which is what Tally dates
+                # the voucher by. The operator can change it.
+                voucher_date=timezone.localdate(),
                 igst=igst_val,
                 cgst=cgst_val,
                 sgst=sgst_val,
@@ -1677,6 +1682,12 @@ def update_analyzed_bill_data(analyzed_bill, analyzed_data, organization):
             bill_date = parse_bill_date(analyzed_data['bill_date'])
             if bill_date:
                 analyzed_bill.bill_date = bill_date
+        # Correction 2: the date Tally posts the voucher under, saved
+        # beside the date printed on the document.
+        if 'voucher_date' in analyzed_data:
+            voucher_date = parse_bill_date(analyzed_data['voucher_date'])
+            if voucher_date:
+                analyzed_bill.voucher_date = voucher_date
         if 'due_date' in analyzed_data:
             # Parse due date string (format: "08-03-2021" or ISO "YYYY-MM-DD").
             # An empty string / null is an explicit clear from the FE — before,
@@ -2369,6 +2380,11 @@ def get_structured_bill_data(analyzed_bill, organization):
     customer_ledger = analyzed_bill.customer
     analyzed_bill_products = analyzed_bill.products.all()
     bill_date_str = analyzed_bill.bill_date.strftime('%d-%m-%Y') if analyzed_bill.bill_date else None
+    voucher_date_str = (
+        (analyzed_bill.voucher_date or analyzed_bill.bill_date).strftime('%d-%m-%Y')
+        if (analyzed_bill.voucher_date or analyzed_bill.bill_date)
+        else None
+    )
     team_slug = organization.name if hasattr(organization, 'name') else str(organization.id)
 
     # Consolidated aggregation rows — mirrored to top-level
@@ -2425,6 +2441,7 @@ def get_structured_bill_data(analyzed_bill, organization):
         # breaks either way.
         "bill_no": analyzed_bill.bill_no or "",
         "bill_date": bill_date_str,
+        "voucher_date": voucher_date_str,
         "due_date": (
             analyzed_bill.due_date.strftime('%d-%m-%Y')
             if analyzed_bill.due_date else None
@@ -2923,6 +2940,11 @@ def prepare_sync_data(analyzed_bill, organization, cache=None):
     bill_date_str = (
         analyzed_bill.bill_date.strftime('%d-%m-%Y') if analyzed_bill.bill_date else None
     )
+    voucher_date_str = (
+        (analyzed_bill.voucher_date or analyzed_bill.bill_date).strftime('%d-%m-%Y')
+        if (analyzed_bill.voucher_date or analyzed_bill.bill_date)
+        else None
+    )
     company_name = organization.name if hasattr(organization, 'name') else str(organization.id)
 
     customer_name = customer_ledger.name if customer_ledger and customer_ledger.name else "Unknown Customer"
@@ -3392,6 +3414,7 @@ def prepare_sync_data(analyzed_bill, organization, cache=None):
         "id": str(analyzed_bill.selected_bill.id),
         "bill_no": analyzed_bill.bill_no,
         "bill_date": bill_date_str,
+        "voucher_date": voucher_date_str,
         "voucher_type": "Sales",
         # ``customer_name`` is the party tag, and the only one on this
         # feed. The Purchase feed names the same field ``vendor_name``;

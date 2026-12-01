@@ -861,6 +861,12 @@ class TallyVendorAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
 
     bill_no = models.CharField(max_length=50, blank=True, null=True)
     bill_date = models.DateField(blank=True, null=True)
+    # Correction 2: the date the voucher is posted under in Tally, which
+    # is not the date printed on the document. Tally builds the voucher
+    # from this one, so it is sent in the sync payload beside bill_date.
+    # Defaults to the day the bill was analysed rather than being left
+    # blank, because a voucher with no date is one Tally will not take.
+    voucher_date = models.DateField(blank=True, null=True)
     due_date = models.DateField(blank=True, null=True)
 
     total = models.DecimalField(max_digits=15, decimal_places=2, blank=True, null=True, default=Decimal("0"))
@@ -1389,6 +1395,12 @@ class TallyExpenseAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
     voucher = models.CharField(max_length=255, blank=True, null=True)
     bill_no = models.CharField(max_length=50, blank=True, null=True)
     bill_date = models.DateField(blank=True, null=True)
+    # Correction 2: the date the voucher is posted under in Tally, which
+    # is not the date printed on the document. Tally builds the voucher
+    # from this one, so it is sent in the sync payload beside bill_date.
+    # Defaults to the day the bill was analysed rather than being left
+    # blank, because a voucher with no date is one Tally will not take.
+    voucher_date = models.DateField(blank=True, null=True)
     due_date = models.DateField(blank=True, null=True)
     # Reverse charge. Under RCM the recipient pays the GST instead of the
     # supplier, so the same tax figure appears twice on the voucher: once
@@ -1958,6 +1970,12 @@ class TallyPaymentAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
     voucher = models.CharField(max_length=255, blank=True, null=True)
     bill_no = models.CharField(max_length=50, blank=True, null=True)
     bill_date = models.DateField(blank=True, null=True)
+    # Correction 2: the date the voucher is posted under in Tally, which
+    # is not the date printed on the document. Tally builds the voucher
+    # from this one, so it is sent in the sync payload beside bill_date.
+    # Defaults to the day the bill was analysed rather than being left
+    # blank, because a voucher with no date is one Tally will not take.
+    voucher_date = models.DateField(blank=True, null=True)
     due_date = models.DateField(blank=True, null=True)
     # Reverse charge. Under RCM the recipient pays the GST instead of the
     # supplier, so the same tax figure appears twice on the voucher: once
@@ -2525,6 +2543,12 @@ class TallySalesAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
 
     bill_no = models.CharField(max_length=50, blank=True, null=True)
     bill_date = models.DateField(blank=True, null=True)
+    # Correction 2: the date the voucher is posted under in Tally, which
+    # is not the date printed on the document. Tally builds the voucher
+    # from this one, so it is sent in the sync payload beside bill_date.
+    # Defaults to the day the bill was analysed rather than being left
+    # blank, because a voucher with no date is one Tally will not take.
+    voucher_date = models.DateField(blank=True, null=True)
     due_date = models.DateField(blank=True, null=True)
 
     total = models.DecimalField(max_digits=15, decimal_places=2, blank=True, null=True, default=Decimal("0"))
@@ -3043,6 +3067,12 @@ class TallyReceiptAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
     voucher = models.CharField(max_length=255, blank=True, null=True)
     bill_no = models.CharField(max_length=50, blank=True, null=True)
     bill_date = models.DateField(blank=True, null=True)
+    # Correction 2: the date the voucher is posted under in Tally, which
+    # is not the date printed on the document. Tally builds the voucher
+    # from this one, so it is sent in the sync payload beside bill_date.
+    # Defaults to the day the bill was analysed rather than being left
+    # blank, because a voucher with no date is one Tally will not take.
+    voucher_date = models.DateField(blank=True, null=True)
     due_date = models.DateField(blank=True, null=True)
     gst_type = models.CharField(max_length=20, choices=GSTType.choices, default=GSTType.UNKNOWN)
 
@@ -3175,8 +3205,11 @@ class TallyReceiptAnalyzedProduct(BaseOrgModel):
     item_details = models.CharField(max_length=2000, blank=True, null=True)
     chart_of_accounts = models.ForeignKey(Ledger, on_delete=models.CASCADE, blank=True, null=True)
     amount = models.DecimalField(max_digits=12, decimal_places=2, blank=True, null=True, default=Decimal("0"))
+    # Correction 1: a receipt credits the income ledger. Debit was the
+    # wrong side for this voucher type and left every new line to be
+    # flipped by hand before the entry would balance.
     debit_or_credit = models.CharField(
-        choices=DebitCredit.choices, max_length=50, blank=True, null=True, default=DebitCredit.DEBIT,
+        choices=DebitCredit.choices, max_length=50, blank=True, null=True, default=DebitCredit.CREDIT,
     )
 
     created_at = models.DateTimeField(auto_now_add=True)

@@ -5,7 +5,7 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
-from apps.common.models import SocialLink
+from apps.common.models import SocialLink, WhatsAppSupport
 
 
 @extend_schema(
@@ -27,3 +27,19 @@ def public_social_links(request):
             for r in rows
         ]
     )
+
+
+@extend_schema(
+    operation_id="whatsapp_support",
+    tags=["Site"],
+    summary="The WhatsApp support number, if one is configured",
+)
+@api_view(["GET"])
+# Same reasoning as above: the landing page shows this button with no
+# session, and a stale token must not turn it into a 401.
+@authentication_classes([])
+@permission_classes([AllowAny])
+def whatsapp_support(request):
+    row = WhatsAppSupport.objects.filter(is_active=True).first()
+    url = row.chat_url() if row else ""
+    return Response({"enabled": bool(url), "url": url})

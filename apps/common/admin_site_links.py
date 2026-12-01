@@ -8,7 +8,7 @@ from django.contrib import admin
 from django.utils.html import format_html
 from unfold.admin import ModelAdmin as UnfoldModelAdmin
 
-from apps.common.models import SocialLink
+from apps.common.models import SocialLink, WhatsAppSupport
 
 
 @admin.register(SocialLink)
@@ -33,3 +33,18 @@ class SocialLinkAdmin(UnfoldModelAdmin):
         if not obj.url:
             return "—"
         return format_html('<a href="{}" target="_blank" rel="noopener">{}</a>', obj.url, obj.url)
+
+
+@admin.register(WhatsAppSupport)
+class WhatsAppSupportAdmin(UnfoldModelAdmin):
+    list_display = ("phone_number", "is_active", "chat_link")
+    list_display_links = ("phone_number",)
+    list_editable = ("is_active",)
+    fields = ("phone_number", "message", "is_active")
+
+    @admin.display(description="Opens")
+    def chat_link(self, obj):
+        url = obj.chat_url()
+        if not url:
+            return "—"
+        return format_html('<a href="{}" target="_blank" rel="noopener">{}</a>', url, url)

@@ -1,6 +1,9 @@
 import math
 from datetime import timedelta
 
+import re
+from urllib.parse import quote
+
 from django.conf import settings
 from django.db import models
 from django.utils import timezone
@@ -789,6 +792,57 @@ class MaintenanceMode(models.Model):
     def load(cls):
         obj, _ = cls.objects.get_or_create(pk=cls.SINGLETON_PK)
         return obj
+
+
+class WhatsAppSupport(models.Model):
+    """The number behind the WhatsApp button, managed from the admin.
+
+    Separate from :class:`SocialLink` on purpose: that row is a marketing
+    icon in the public footer, this one opens a support conversation and
+    is shown inside the app as well. Conflating them would mean adding a
+    footer icon switched the in-app support button on too.
+
+    Only the first active row is used, so there is effectively one
+    number; the model is not forced to a singleton because keeping an
+    old number around switched off is how the number gets changed.
+    """
+
+    phone_number = models.CharField(
+        max_length=20,
+        help_text="With country code, digits only — e.g. 919876543210.",
+    )
+    message = models.CharField(
+        max_length=200,
+        blank=True,
+        default="",
+        help_text="Optional text the chat opens with.",
+    )
+    is_active = models.BooleanField(
+        default=True, help_text="Untick to hide the WhatsApp button everywhere."
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-is_active", "-updated_at"]
+        verbose_name = "WhatsApp Support"
+        verbose_name_plural = "WhatsApp Support"
+
+    def __str__(self):
+        return self.phone_number
+
+    @property
+    def digits(self):
+        """The number as wa.me wants it: digits only, no +, no spaces."""
+        return re.sub(r"\D", "", self.phone_number or "")
+
+    def chat_url(self):
+        if not self.digits:
+            return ""
+        url = f"https://wa.me/{self.digits}"
+        if self.message:
+            url += f"?text={quote(self.message)}"
+        return url
 
 
 class SocialLink(models.Model):

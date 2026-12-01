@@ -156,7 +156,7 @@ class TallyVendorAnalyzedBillSerializer(serializers.ModelSerializer):
         model = TallyVendorAnalyzedBill
         fields = [
             'id', 'selected_bill', 'selected_bill_name', 'vendor', 'vendor_name',
-            'bill_no', 'bill_date', 'due_date', 'total', 'igst', 'igst_taxes',
+            'bill_no', 'bill_date', 'voucher_date', 'due_date', 'total', 'igst', 'igst_taxes',
             'cgst', 'cgst_taxes', 'sgst', 'sgst_taxes',
             'igst_rcm_taxes', 'cgst_rcm_taxes', 'sgst_rcm_taxes',
             'discount', 'discount_taxes',
@@ -205,6 +205,7 @@ class BillVerificationSerializer(serializers.Serializer):
     vendor_id = serializers.UUIDField(required=False, allow_null=True)
     bill_no = serializers.CharField(max_length=50, required=False)
     bill_date = serializers.DateField(required=False, allow_null=True)
+    voucher_date = serializers.DateField(required=False, allow_null=True)
     note = serializers.CharField(max_length=500, required=False)
     igst = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, default=0)
     cgst = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, default=0)
@@ -239,6 +240,7 @@ class BillSyncResponseSerializer(serializers.Serializer):
     id = serializers.UUIDField()
     bill_no = serializers.CharField()
     bill_date = serializers.CharField(allow_null=True)
+    voucher_date = serializers.CharField(allow_null=True, required=False)
     total = serializers.FloatField()
     igst = serializers.FloatField()
     cgst = serializers.FloatField()
