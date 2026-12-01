@@ -4,6 +4,7 @@ Shared base serializers for Tally vendor and expense bills.
 Eliminates duplication by providing common functionality.
 """
 import logging
+from django.utils import timezone
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
@@ -65,7 +66,7 @@ class BaseTallyBillSerializer(serializers.ModelSerializer):
     can_delete = serializers.SerializerMethodField()
     delete_blocked_reason = serializers.SerializerMethodField()
     processing_progress = serializers.SerializerMethodField()
-    bill_date = serializers.SerializerMethodField()
+    voucher_date = serializers.SerializerMethodField()
 
     # Common fields that all bill serializers share
     base_fields = [
@@ -77,7 +78,7 @@ class BaseTallyBillSerializer(serializers.ModelSerializer):
         'processing_stage', 'processing_progress',
         'tally_synced', 'tally_sync_message',
         'can_delete', 'delete_blocked_reason',
-        'bill_date',
+        'voucher_date',
         'created_at', 'updated_at'
     ]
 
@@ -85,24 +86,29 @@ class BaseTallyBillSerializer(serializers.ModelSerializer):
         'id', 'bill_munshi_name', 'file', 'uploaded_by', 'uploaded_by_name',
         'bill_belong_your_org', 'description', 'can_delete', 'delete_blocked_reason',
         'processing_stage', 'processing_progress',
-        'bill_date',
+        'voucher_date',
         'created_at', 'updated_at'
     ]
 
-    def get_bill_date(self, obj):
-        """The date printed on the bill, as the voucher will carry it.
+    def get_voucher_date(self, obj):
+        """The date the voucher is posted under in Tally.
 
         The list only had ``created_at``, which is when the file was
-        uploaded here — a different thing from the date the voucher gets
-        in Tally, and the one people actually reconcile against. Read
-        from the analysed header rather than the raw OCR blob because
-        that is the value the operator can correct.
+        uploaded here. The column used to show the bill's own date and
+        was named for it, which put two different dates under one word
+        once a real voucher date existed — so the list shows the voucher
+        date and nothing else.
+
+        Today until the voucher is dated, which is what the detail page
+        and the sync payload both do, so all three agree.
         """
         header = getattr(obj, "analysed_headers", None)
         if header is None:
             return None
         row = header.first()
-        return getattr(row, "bill_date", None) if row else None
+        if row is None:
+            return None
+        return getattr(row, "voucher_date", None) or timezone.localdate()
 
     def get_processing_progress(self, obj):
         """Percentage for the list's progress bar, 0-100.
