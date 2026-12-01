@@ -5,6 +5,7 @@ Bill tally sync status update view.
 import logging
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.utils import timezone
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
@@ -141,6 +142,17 @@ def update_bill_tally_sync_status(request, org_id):
             if sync_message is not None:
                 bill.tally_sync_message = sync_message
             bill.save(update_fields=["tally_synced", "tally_sync_message"])
+
+            # Correction 2: the voucher date freezes the moment Tally
+            # confirms the voucher, and only then — a sync that came back
+            # as an error created nothing, so a retry tomorrow is dated
+            # tomorrow. Stamped only when the operator did not choose a
+            # date themselves; theirs is never overwritten.
+            if sync_status:
+                header = bill.analysed_headers.first()
+                if header is not None and header.voucher_date is None:
+                    header.voucher_date = timezone.localdate()
+                    header.save(update_fields=["voucher_date"])
 
             # Tally's own callback, so there is no user behind it.
             record_activity(

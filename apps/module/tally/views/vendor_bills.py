@@ -1008,10 +1008,6 @@ def process_existing_analysis_data(bill, existing_data, organization):
                 vendor=vendor,
                 bill_no=invoice_number,
                 bill_date=bill_date,
-                # Correction 2: today by default — the day the
-                # entry is being made, which is what Tally dates
-                # the voucher by. The operator can change it.
-                voucher_date=timezone.localdate(),
                 igst=igst_val,
                 cgst=cgst_val,
                 sgst=sgst_val,
@@ -2344,11 +2340,13 @@ def get_structured_bill_data(analyzed_bill, organization):
     vendor_ledger = analyzed_bill.vendor
     analyzed_bill_products = analyzed_bill.products.all()
     bill_date_str = analyzed_bill.bill_date.strftime('%d-%m-%Y') if analyzed_bill.bill_date else None
+    # Correction 2: the date Tally posts the voucher under. Today unless
+    # the operator chose otherwise — never the bill's own date, which is
+    # whatever the invoice was printed with and is sent separately. It
+    # freezes once Tally confirms the voucher (see bill_status.py).
     voucher_date_str = (
-        (analyzed_bill.voucher_date or analyzed_bill.bill_date).strftime('%d-%m-%Y')
-        if (analyzed_bill.voucher_date or analyzed_bill.bill_date)
-        else None
-    )
+        analyzed_bill.voucher_date or timezone.localdate()
+    ).strftime('%d-%m-%Y')
     team_slug = organization.name if hasattr(organization, 'name') else str(organization.id)
 
     # Consolidated aggregation rows — mirrored to top-level
@@ -3249,11 +3247,13 @@ def prepare_sync_data(analyzed_bill, organization, cache=None):
     bill_date_str = (
         analyzed_bill.bill_date.strftime('%d-%m-%Y') if analyzed_bill.bill_date else None
     )
+    # Correction 2: the date Tally posts the voucher under. Today unless
+    # the operator chose otherwise — never the bill's own date, which is
+    # whatever the invoice was printed with and is sent separately. It
+    # freezes once Tally confirms the voucher (see bill_status.py).
     voucher_date_str = (
-        (analyzed_bill.voucher_date or analyzed_bill.bill_date).strftime('%d-%m-%Y')
-        if (analyzed_bill.voucher_date or analyzed_bill.bill_date)
-        else None
-    )
+        analyzed_bill.voucher_date or timezone.localdate()
+    ).strftime('%d-%m-%Y')
     company_name = organization.name if hasattr(organization, 'name') else str(organization.id)
 
     vendor_name = vendor_ledger.name if vendor_ledger and vendor_ledger.name else "Unknown Vendor"
