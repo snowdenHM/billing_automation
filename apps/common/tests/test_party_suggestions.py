@@ -39,6 +39,15 @@ from apps.module.tally.models import (
     TallyPaymentAnalyzedBill,
     TallyPaymentBill,
 )
+from apps.module.zoho.models import (
+    PaymentBill,
+    PaymentZohoBill,
+    ZohoChartOfAccount,
+    ZohoVendor,
+)
+from apps.module.zoho.serializers.payment_bills import (
+    ZohoPaymentBillDetailSerializer,
+)
 from apps.organizations.models import Organization
 
 User = get_user_model()
@@ -232,4 +241,91 @@ class PartySuggestionTests(TestCase):
         self.assertEqual(
             remember_party_choices(Broken(), module="tally", bill_type="payment"),
             0,
+        )
+
+
+class ZohoSuggestionReadTests(TestCase):
+    """The Zoho half, which has its own models and its own field names.
+
+    Capture and read are one service, but the voucher is a different
+    model with different column names, so the read side is proved here
+    rather than assumed from the Tally tests. Checked through the detail
+    serializer because that is the only thing that sends suggestions to
+    the page — deliberately not the sync payload builder.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            email=f"zoho-{uuid.uuid4().hex[:6]}@suggest.test",
+            password="x-test-pass-123",
+        )
+        cls.org = Organization.objects.create(
+            name="Zoho Suggest Org", owner=cls.user, created_by=cls.user
+        )
+
+    def setUp(self):
+        self.vendor = ZohoVendor.objects.create(
+            organization=self.org, contactId="c-1", companyName="Acme Supplies"
+        )
+        self.account = ZohoChartOfAccount.objects.create(
+            organization=self.org, accountId="a-1", accountName="HDFC Current"
+        )
+
+    def _voucher(self, *, account=None):
+        bill = PaymentBill.objects.create(
+            organization=self.org,
+            uploaded_by=self.user,
+            billmunshiName=f"BM-{uuid.uuid4().hex[:6]}",
+        )
+        analysed = PaymentZohoBill.objects.create(
+            organization=self.org,
+            selectBill=bill,
+            vendor=self.vendor,
+            paid_through_account=account,
+        )
+        bill.zoho_bill = analysed
+        return bill, analysed
+
+    def test_the_detail_serializer_offers_what_was_learned(self):
+        taught, analysed = self._voucher(account=self.account)
+        for _ in range(MIN_SUPPORT):
+            remember_party_choices(analysed, module="zoho", bill_type="payment")
+
+        fresh, _ = self._voucher(account=None)
+        data = ZohoPaymentBillDetailSerializer(
+            fresh, context={"organization": self.org}
+        ).data
+        offered = data.get("suggestions") or {}
+        self.assertIn(
+            "paid_through_account", offered,
+            "the Zoho detail serializer sends no suggestions, so the page "
+            "has nothing to offer however much was learned",
+        )
+        self.assertEqual(
+            offered["paid_through_account"]["label"], "HDFC Current"
+        )
+
+    def test_it_offers_nothing_once_the_field_is_set(self):
+        _, analysed = self._voucher(account=self.account)
+        for _ in range(MIN_SUPPORT):
+            remember_party_choices(analysed, module="zoho", bill_type="payment")
+
+        filled, _ = self._voucher(account=self.account)
+        data = ZohoPaymentBillDetailSerializer(
+            filled, context={"organization": self.org}
+        ).data
+        self.assertEqual(data.get("suggestions"), {})
+
+    def test_a_tally_habit_does_not_cross_into_zoho(self):
+        """The two modules are different vouchers with different ledgers."""
+        _, analysed = self._voucher(account=self.account)
+        for _ in range(MIN_SUPPORT):
+            remember_party_choices(analysed, module="zoho", bill_type="payment")
+
+        rows = PartyFieldChoice.objects.filter(module="tally")
+        self.assertFalse(
+            rows.exists(),
+            "a Zoho verify wrote a Tally memory, so one module's ledgers "
+            "would be offered on the other's voucher",
         )

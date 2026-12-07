@@ -126,9 +126,26 @@ class BaseZohoBillDetailSerializer(serializers.Serializer):
     zoho_bill = serializers.SerializerMethodField()
     next_bill = serializers.CharField(read_only=True, allow_null=True)
     previous_bill = serializers.CharField(read_only=True, allow_null=True)
+    # Correction N3: what this organisation picks for this party, for
+    # the fields this voucher has left empty. On the detail serializer
+    # only — the sync payload is built elsewhere and is untouched.
+    suggestions = serializers.SerializerMethodField()
 
     # Subclasses must set this
     zoho_bill_serializer_class = None
+
+    def get_suggestions(self, obj):
+        from apps.common.services.suggestions import suggest_party_choices
+
+        analysed = getattr(obj, "zoho_bill", None)
+        if analysed is None:
+            return {}
+        # The type comes from the model rather than a list per subclass:
+        # PaymentZohoBill -> "payment".
+        bill_type = type(analysed).__name__.removesuffix("ZohoBill").lower()
+        return suggest_party_choices(
+            analysed, module="zoho", bill_type=bill_type,
+        )
 
     def get_file(self, obj):
         """A short-lived, HMAC-signed URL for the bill file."""
