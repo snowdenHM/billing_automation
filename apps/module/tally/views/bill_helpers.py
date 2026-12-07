@@ -91,9 +91,40 @@ def bills_list_base(request, org_id, bill_model, serializer_class, include_owner
     # ``analysed_headers`` is prefetched because the list now shows the
     # bill date, which lives on that row — without it the serializer
     # fires one query per bill on every page.
+    # Correction 32: the list reads the party and the line ledgers off
+    # the analysed header, so both come along with it rather than firing
+    # a query per row. The party is ``vendor`` on the purchase side and
+    # ``customer`` on the sales side, so the name is taken from the
+    # model rather than assumed — naming a relation a model does not
+    # have raises rather than being ignored.
+    header_model = None
+    header_rel = bill_model._meta.fields_map.get('analysed_headers')
+    if header_rel is not None:
+        header_model = header_rel.related_model
+    header_fields = (
+        {f.name for f in header_model._meta.get_fields()} if header_model else set()
+    )
+    related = ['analysed_headers']
+    for party in ('vendor', 'customer'):
+        if party in header_fields:
+            related.append(f'analysed_headers__{party}')
+    if 'products' in header_fields:
+        related.append('analysed_headers__products')
+        product_model = header_model._meta.fields_map.get('products')
+        product_model = product_model.related_model if product_model else None
+        product_fields = (
+            {f.name for f in product_model._meta.get_fields()}
+            if product_model
+            else set()
+        )
+        for ledger_field in ('chart_of_accounts', 'taxes'):
+            if ledger_field in product_fields:
+                related.append(f'analysed_headers__products__{ledger_field}')
+                break
+
     bills = (
         bills.select_related('uploaded_by', 'organization')
-        .prefetch_related('analysed_headers')
+        .prefetch_related(*related)
         .order_by('-created_at')
     )
 

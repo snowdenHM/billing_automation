@@ -8,7 +8,13 @@ from django.contrib import admin
 from django.utils.html import format_html
 from unfold.admin import ModelAdmin as UnfoldModelAdmin
 
-from apps.common.models import SocialLink, WhatsAppSupport
+from apps.common.models import (
+    OnboardingStep,
+    SocialLink,
+    TutorialArticle,
+    TutorialResource,
+    WhatsAppSupport,
+)
 
 
 @admin.register(SocialLink)
@@ -48,3 +54,37 @@ class WhatsAppSupportAdmin(UnfoldModelAdmin):
         if not url:
             return "—"
         return format_html('<a href="{}" target="_blank" rel="noopener">{}</a>', url, url)
+
+
+@admin.register(TutorialResource)
+class TutorialResourceAdmin(UnfoldModelAdmin):
+    list_display = ("display_label", "kind", "is_active", "sort_order", "target")
+    list_display_links = ("display_label",)
+    list_editable = ("is_active", "sort_order")
+    list_filter = ("is_active", "kind")
+    fields = ("kind", "label", "url", "description", "is_active", "sort_order")
+
+    @admin.display(description="Opens")
+    def target(self, obj):
+        if not obj.url:
+            return "—"
+        return format_html('<a href="{}" target="_blank" rel="noopener">{}</a>', obj.url, obj.url)
+
+
+@admin.register(TutorialArticle)
+class TutorialArticleAdmin(UnfoldModelAdmin):
+    list_display = ("title", "category", "is_active", "sort_order", "updated_at")
+    list_display_links = ("title",)
+    list_editable = ("is_active", "sort_order")
+    list_filter = ("is_active", "category")
+    search_fields = ("title", "body", "keywords")
+    fields = ("title", "category", "body", "keywords", "is_active", "sort_order")
+
+
+@admin.register(OnboardingStep)
+class OnboardingStepAdmin(UnfoldModelAdmin):
+    list_display = ("sort_order", "title", "link", "is_active")
+    list_display_links = ("title",)
+    list_editable = ("is_active",)
+    list_filter = ("is_active",)
+    fields = ("title", "description", "link", "link_label", "is_active", "sort_order")

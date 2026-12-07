@@ -7,7 +7,11 @@ from apps.common.views import (
     book_demo_view,
     maintenance_status_view,
 )
-from apps.common.views_site_links import public_social_links, whatsapp_support
+from apps.common.views_site_links import (
+    public_social_links,
+    tutorials,
+    whatsapp_support,
+)
 
 app_name = "common"
 
@@ -20,4 +24,5 @@ urlpatterns = [
     path("maintenance/", maintenance_status_view, name="maintenance-status"),
     path("site/social-links/", public_social_links, name="public-social-links"),
     path("site/whatsapp/", whatsapp_support, name="whatsapp-support"),
+    path("site/tutorials/", tutorials, name="tutorials"),
 ]

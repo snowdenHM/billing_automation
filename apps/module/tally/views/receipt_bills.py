@@ -419,7 +419,12 @@ def process_receipt_analysis_data(bill, json_data, organization):
                     "igst_debit_or_credit": "debit",
                     "cgst_debit_or_credit": "debit",
                     "sgst_debit_or_credit": "debit",
-                    "tds_debit_or_credit": "credit",
+                    # Correction 28: tax the customer withheld out of
+                    # what they owed us is receivable from the
+                    # department — an asset, so a debit. The model
+                    # already defaults this way; only this path set it
+                    # the other way round.
+                    "tds_debit_or_credit": "debit",
                 },
             )
             if not _created:

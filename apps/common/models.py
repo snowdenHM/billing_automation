@@ -879,3 +879,110 @@ class SocialLink(models.Model):
 
     def __str__(self):
         return f"{self.get_platform_display()}{'' if self.is_active else ' (hidden)'}"
+
+
+class TutorialResource(models.Model):
+    """A tile in the Tutorials panel, managed from the admin.
+
+    Correction 33. The client asked for Help Docs, FAQs, a video
+    tutorial, a feature request, a support address, a What's New note
+    and a download — and said the content would be uploaded from the
+    admin. So the tiles are rows rather than markup: the set can change
+    without a deploy, and a tile with no destination simply does not
+    appear.
+    """
+
+    class Kind(models.TextChoices):
+        HELP_DOCS = "help_docs", "Help Docs"
+        FAQS = "faqs", "FAQs"
+        VIDEO = "video", "Video Tutorial"
+        REQUEST_FEATURE = "request_feature", "Request a Feature"
+        SUPPORT_EMAIL = "support_email", "Support Email"
+        WHATS_NEW = "whats_new", "What's New"
+        DOWNLOAD = "download", "Download"
+
+    kind = models.CharField(max_length=32, choices=Kind.choices, unique=True)
+    label = models.CharField(
+        max_length=80, blank=True, default="",
+        help_text="Leave blank to use the standard name for this kind.",
+    )
+    url = models.CharField(
+        max_length=500,
+        help_text="Where the tile goes. A mailto: address is fine for support.",
+    )
+    description = models.CharField(max_length=200, blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "kind"]
+        verbose_name = "Tutorial Resource"
+        verbose_name_plural = "Tutorial Resources"
+
+    def __str__(self):
+        return self.label or self.get_kind_display()
+
+    @property
+    def display_label(self):
+        return self.label or self.get_kind_display()
+
+
+class TutorialArticle(models.Model):
+    """A written answer, searchable from the Tutorials page.
+
+    The client asked for "a search bar for questions". A question needs
+    an answer to find, so the answers are rows the support team writes
+    rather than a search over nothing.
+    """
+
+    title = models.CharField(max_length=200)
+    body = models.TextField(help_text="Plain text or simple Markdown.")
+    category = models.CharField(
+        max_length=60, blank=True, default="",
+        help_text="Groups articles on the page, e.g. Getting started, Tally, Billing.",
+    )
+    keywords = models.CharField(
+        max_length=300, blank=True, default="",
+        help_text="Extra words the search should match, comma separated.",
+    )
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "title"]
+        verbose_name = "Tutorial Article"
+        verbose_name_plural = "Tutorial Articles"
+
+    def __str__(self):
+        return self.title
+
+
+class OnboardingStep(models.Model):
+    """One step of "New to BillMunshi — let's get started".
+
+    Seeded with the four the client listed (connect Tally, test the
+    connection, sync ledgers, start uploading) but kept as rows, because
+    the order and the wording are the sort of thing that changes once
+    real users have been watched doing it.
+    """
+
+    title = models.CharField(max_length=120)
+    description = models.CharField(max_length=300, blank=True, default="")
+    link = models.CharField(
+        max_length=500, blank=True, default="",
+        help_text="Where the step takes the user, e.g. /tally/account-info.",
+    )
+    link_label = models.CharField(max_length=60, blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    sort_order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ["sort_order", "id"]
+        verbose_name = "Onboarding Step"
+        verbose_name_plural = "Onboarding Steps"
+
+    def __str__(self):
+        return self.title

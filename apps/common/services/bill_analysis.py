@@ -1167,6 +1167,10 @@ def get_vendor_bill_prompt():
     labels Rate, Unit Price, Price or Rate per unit. "quantity" = qty, "amount" =
     the line total printed in that row's Amount column (0 if the bill
     prints no line amount). "price" x "quantity" should equal "amount".
+    Correction 18: where a row prints neither a rate nor a quantity —
+    a service line that states only a lump sum — set "quantity" to 1
+    and "price" to that amount, so the row still multiplies out instead
+    of arriving with two blanks for somebody to fill in by hand.
     "hsn" = the HSN/SAC code printed in that row. "unit" = the unit as
     printed. "gst_rate" = that line's GST rate as a PERCENTAGE NUMBER
     (5 for 5%, 18 for 18%, 0 for exempt). If you cannot tell, OMIT the
@@ -1353,6 +1357,10 @@ def get_sales_bill_prompt():
     labels Rate, Unit Price, Price or Rate per unit. "quantity" = qty, "amount" =
     the line total printed in that row's Amount column (0 if the invoice
     prints no line amount). "price" x "quantity" should equal "amount".
+    Correction 18: where a row prints neither a rate nor a quantity —
+    a service line that states only a lump sum — set "quantity" to 1
+    and "price" to that amount, so the row still multiplies out instead
+    of arriving with two blanks for somebody to fill in by hand.
     "hsn" = the HSN/SAC code printed in that row. "unit" = the unit as
     printed. "gst_rate" = that line's GST rate as a PERCENTAGE NUMBER
     (5 for 5%, 18 for 18%, 0 for exempt). If you cannot tell, OMIT the

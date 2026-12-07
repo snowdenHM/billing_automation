@@ -67,6 +67,14 @@ class BaseTallyBillSerializer(serializers.ModelSerializer):
     delete_blocked_reason = serializers.SerializerMethodField()
     processing_progress = serializers.SerializerMethodField()
     voucher_date = serializers.SerializerMethodField()
+    # Correction 32: the columns the client's spreadsheet asks for. All
+    # of them live on the analysed header, which is already prefetched
+    # for the voucher date, so the list costs no extra query.
+    vendor_name = serializers.SerializerMethodField()
+    invoice_no = serializers.SerializerMethodField()
+    invoice_amount = serializers.SerializerMethodField()
+    gst_amount = serializers.SerializerMethodField()
+    ledger_name = serializers.SerializerMethodField()
 
     # Common fields that all bill serializers share
     base_fields = [
@@ -79,6 +87,7 @@ class BaseTallyBillSerializer(serializers.ModelSerializer):
         'tally_synced', 'tally_sync_message',
         'can_delete', 'delete_blocked_reason',
         'voucher_date',
+        'vendor_name', 'invoice_no', 'invoice_amount', 'gst_amount', 'ledger_name',
         'created_at', 'updated_at'
     ]
 
@@ -87,8 +96,83 @@ class BaseTallyBillSerializer(serializers.ModelSerializer):
         'bill_belong_your_org', 'description', 'can_delete', 'delete_blocked_reason',
         'processing_stage', 'processing_progress',
         'voucher_date',
+        'vendor_name', 'invoice_no', 'invoice_amount', 'gst_amount', 'ledger_name',
         'created_at', 'updated_at'
     ]
+
+    @staticmethod
+    def _header(obj):
+        """The analysed header, read once per row.
+
+        Every column below comes off it, and the list prefetches
+        ``analysed_headers`` — without the cache each field would walk
+        that relation again and the saving would be lost.
+        """
+        if not hasattr(obj, "_cached_header"):
+            manager = getattr(obj, "analysed_headers", None)
+            obj._cached_header = manager.first() if manager is not None else None
+        return obj._cached_header
+
+    def get_vendor_name(self, obj):
+        """The party, whichever side of the ledger this voucher sits on."""
+        header = self._header(obj)
+        if header is None:
+            return None
+        party = getattr(header, "vendor", None) or getattr(header, "customer", None)
+        return getattr(party, "name", None) if party else None
+
+    def get_invoice_no(self, obj):
+        header = self._header(obj)
+        return getattr(header, "bill_no", None) if header else None
+
+    def get_invoice_amount(self, obj):
+        header = self._header(obj)
+        total = getattr(header, "total", None) if header else None
+        return str(total) if total is not None else None
+
+    def get_gst_amount(self, obj):
+        """CGST + SGST + IGST, as one figure for the list."""
+        header = self._header(obj)
+        if header is None:
+            return None
+        total = sum(
+            (getattr(header, part, None) or 0) for part in ("igst", "cgst", "sgst")
+        )
+        return str(total)
+
+    def get_ledger_name(self, obj):
+        """The ledger the voucher posts its lines to.
+
+        One name when the voucher uses one, a count when it spreads over
+        several — naming only the first would be wrong on the rows where
+        it matters most.
+        """
+        header = self._header(obj)
+        if header is None:
+            return None
+        products = getattr(header, "products", None)
+        if products is None:
+            return None
+        # Spelled `chart_of_accounts` on most voucher types and `taxes`
+        # on the purchase and sales lines. Chosen by which field the
+        # model HAS, not by which happens to be filled — falling through
+        # on an empty value reported a GST ledger as the line ledger.
+        rows = list(products.all())
+        if not rows:
+            return None
+        field = (
+            "chart_of_accounts"
+            if any(hasattr(r, "chart_of_accounts") for r in rows)
+            else "taxes"
+        )
+        names = {
+            ledger.name
+            for ledger in (getattr(r, field, None) for r in rows)
+            if ledger is not None
+        }
+        if not names:
+            return None
+        return next(iter(names)) if len(names) == 1 else f"{len(names)} ledgers"
 
     def get_voucher_date(self, obj):
         """The date the voucher is posted under in Tally.

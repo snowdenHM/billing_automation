@@ -108,11 +108,20 @@ class LedgerViewSet(viewsets.GenericViewSet):
             )
             grouped_ledgers[parent_name]["ledger_count"] += 1
 
+        # Correction 34: when the chart of accounts last came over from
+        # Tally. Nothing here tracked it, but every ledger row is stamped
+        # as it is written, so the newest row is the time of the last
+        # import. Null until a first import has happened.
+        last_sync = queryset.order_by("-created_at").values_list(
+            "created_at", flat=True
+        ).first()
+
         return Response(
             {
                 "success": True,
                 "total_parents": len(grouped_ledgers),
                 "total_ledgers": queryset.count(),
+                "last_ledger_sync": last_sync,
                 "grouped_ledgers": grouped_ledgers,
             }
         )

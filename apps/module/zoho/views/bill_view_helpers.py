@@ -188,6 +188,7 @@ def zoho_bills_upload_base(
             from apps.common.services.document_classification import (
                 classify_document, describe_rejection,
             )
+            from apps.common.services.tasks import mark_processing_error
 
             for i, uploaded_file in enumerate(files):
                 logger.debug(
@@ -223,22 +224,91 @@ def zoho_bills_upload_base(
                     )
                     continue
 
-                # Screen the document BEFORE creating the Draft row, so a
-                # non-bill never becomes a bill the user has to clean up.
-                # Runs after the hash check so re-uploading a known file
-                # costs nothing.
+                # Screen the document before it is queued for analysis, so
+                # a non-bill never reaches the reader. Runs after the hash
+                # check so re-uploading a known file costs nothing.
                 uploaded_file.seek(0)
                 verdict = classify_document(uploaded_file.read(), file_extension)
                 uploaded_file.seek(0)
 
                 if not verdict['is_bill']:
-                    rejected_files.append(
-                        describe_rejection(uploaded_file.name, verdict)
+                    # Correction 23: a refused file is kept, not dropped.
+                    # It used to be screened before the row was created, so
+                    # the file was never stored — and screening is a
+                    # judgement, not a fact. A handwritten bill or a poor
+                    # scan read as "other" left the user with nothing to
+                    # restore and no copy on this side, which is what the
+                    # client reported. Tally already stored it and trashed
+                    # it; Zoho now does the same, so the two modules behave
+                    # alike and a wrong call costs a click rather than the
+                    # document.
+                    #
+                    # Deliberately kept out of ``created_bills``: it must
+                    # not be queued for analysis and must not consume the
+                    # organisation's upload quota.
+                    rejected_bill = bill_model.objects.create(
+                        file=uploaded_file,
+                        fileType=file_type,
+                        status='Draft',
+                        organization=organization,
+                        uploaded_by=request.user,
+                        content_hash=content_hash,
                     )
+                    if rejected_bill.file:
+                        uploaded_file_paths.append(rejected_bill.file.name)
+
+                    detected = (
+                        verdict.get('document_type') or 'other'
+                    ).replace('_', ' ')
+                    reason = (
+                        f"This looks like a {detected}, not a bill, so it was "
+                        f"not analysed and has been moved to Trash. Restore it "
+                        f"from there if this was wrong."
+                    )
+                    if verdict.get('reason'):
+                        reason = f"{reason}\n{verdict['reason']}"
+                    # Its own first timeline entry. Without it the feed
+                    # would show an analysis failure on a bill it never
+                    # recorded as uploaded.
+                    record_activity(
+                        rejected_bill, BillActivity.Action.UPLOADED,
+                        actor=getattr(request, 'user', None),
+                        organization=organization,
+                        summary=f"Uploaded {uploaded_file.name}"[:255],
+                        metadata={"file_type": file_type},
+                    )
+                    mark_processing_error(rejected_bill, reason)
+
+                    # After the error is recorded, not before: the row in
+                    # Trash should carry the reason it is there.
+                    try:
+                        rejected_bill.move_to_trash(user=request.user)
+                    except Exception as trash_err:  # pragma: no cover
+                        logger.warning(
+                            "[%s] Could not move rejected %s to trash (%s: %s)",
+                            tag, rejected_bill.id,
+                            type(trash_err).__name__, trash_err,
+                        )
+
+                    rejection = describe_rejection(uploaded_file.name, verdict)
+                    # describe_rejection says "it was not uploaded", which
+                    # was true when the file was thrown away. It is stored
+                    # now, so the user is told where to find it.
+                    rejection['bill_id'] = str(rejected_bill.id)
+                    rejection['message'] = (
+                        f'"{uploaded_file.name}" looks like a '
+                        f'{rejection["detected_type"]}, not a bill, so it was '
+                        f"not analysed and has been moved to Trash. Restore it "
+                        f"from there if this was wrong."
+                    )
+                    rejected_files.append(rejection)
+
                     logger.info(
-                        "[%s] Rejected %s — detected as %s (confidence %.2f)",
+                        "[%s] Rejected %s — detected as %s (confidence %.2f), "
+                        "stored as %s and trashed",
                         tag, uploaded_file.name,
                         verdict['document_type'], verdict['confidence'],
+                        rejected_bill.id,
                     )
                     continue
 
@@ -412,7 +482,9 @@ def zoho_bills_upload_base(
                 return Response({
                     'error': 'No Bills Uploaded',
                     'detail': (
-                        'None of the uploaded files look like bills or invoices.'
+                        'None of the uploaded files look like bills or '
+                        'invoices. They have been moved to Trash — restore '
+                        'any of them from there if this was wrong.'
                     ),
                     'rejected_files': rejected_files,
                     'files_rejected': len(rejected_files),
@@ -458,8 +530,9 @@ def zoho_bills_upload_base(
                 response_data['rejected_files'] = rejected_files
                 response_data['files_rejected'] = len(rejected_files)
                 response_data['rejection_message'] = (
-                    f"{len(rejected_files)} file(s) were not uploaded because "
-                    "they do not look like bills."
+                    f"{len(rejected_files)} file(s) do not look like bills and "
+                    "were moved to Trash. Restore them from there if this "
+                    "was wrong."
                 )
 
             if upload_warnings:
@@ -529,6 +602,16 @@ def zoho_bills_upload_base(
             'bills': response_serializer.data,
             'auto_analysis_results': analysis_results,
         }
+
+        # The legacy path reported nothing about refused files, so a
+        # screened-out upload simply went missing from the response.
+        if rejected_files:
+            response_data['rejected_files'] = rejected_files
+            response_data['files_rejected'] = len(rejected_files)
+            response_data['rejection_message'] = (
+                f"{len(rejected_files)} file(s) do not look like bills and "
+                "were moved to Trash. Restore them from there if this was wrong."
+            )
 
         _attach_upload_warnings(response_data, upload_warnings, all_duplicate_warnings, label)
         return Response(response_data, status=status.HTTP_201_CREATED)

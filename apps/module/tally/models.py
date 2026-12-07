@@ -120,7 +120,7 @@ def _journal_round_off(bill, party_amount_field, party_dc_field, save=True):
     debit = bill.DebitCredit.DEBIT
     credit = bill.DebitCredit.CREDIT
 
-    def _rows(include_party):
+    def _rows(include_party, include_tds=True):
         rows = []
         if bill.pk:
             for product in bill.products.all():
@@ -129,9 +129,12 @@ def _journal_round_off(bill, party_amount_field, party_dc_field, save=True):
             (bill.igst, bill.igst_debit_or_credit),
             (bill.cgst, bill.cgst_debit_or_credit),
             (bill.sgst, bill.sgst_debit_or_credit),
-            (bill.tds, bill.tds_debit_or_credit),
-            (bill.other_adjustment, bill.other_adjustment_debit_or_credit),
         ])
+        if include_tds:
+            rows.append((bill.tds, bill.tds_debit_or_credit))
+        rows.append(
+            (bill.other_adjustment, bill.other_adjustment_debit_or_credit)
+        )
         if include_party:
             rows.append((
                 getattr(bill, party_amount_field),
@@ -181,14 +184,31 @@ def _journal_round_off(bill, party_amount_field, party_dc_field, save=True):
         # the side it sits on.
         required = abs(net)
         party_side = credit if net > 0 else debit
-        residual = (required - printed).quantize(_D("0.01"))
+
+        # The printed total is the document's own figure, and the party
+        # row is not that figure whenever tax was withheld at source:
+        # the party settles the invoice LESS the TDS. Comparing the two
+        # directly produced a residual equal to the whole TDS — ₹899.91
+        # on a real receipt — which sails past the ₹1 threshold, so the
+        # round off never fired on any voucher carrying TDS. That is the
+        # "Round Off (auto) stays 0.00 beside a difference of 0.09" the
+        # operator sees. Compare like with like: the same rows without
+        # the withholding add up to what the document prints.
+        without_tds = _rows(include_party=False, include_tds=False)
+        invoice_equivalent = abs(
+            (
+                _side_total(without_tds, debit)
+                - _side_total(without_tds, credit)
+            ).quantize(_D("0.01"))
+        )
+        residual = (invoice_equivalent - printed).quantize(_D("0.01"))
 
         if residual != _D("0") and abs(residual) < bill.ROUND_OFF_THRESHOLD:
-            # The party row takes the printed figure; the round off
-            # makes up the difference. A positive residual means the
-            # lines came to more than the bill says, so the round off
-            # goes on the party's own side to pull it back.
-            setattr(bill, party_amount_field, printed)
+            # Move the party row by the same amount the lines are out
+            # by. The gap between the party figure and the invoice
+            # figure is the TDS, a constant, so shifting one shifts the
+            # other equally and the voucher still balances.
+            setattr(bill, party_amount_field, (required - residual).quantize(_D("0.01")))
             setattr(bill, party_dc_field, party_side)
             return _apply(abs(residual), party_side if residual > 0 else (
                 debit if party_side == credit else credit
