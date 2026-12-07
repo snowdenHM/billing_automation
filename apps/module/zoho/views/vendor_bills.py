@@ -26,6 +26,9 @@ from apps.common.models import BillActivity
 from apps.common.services.activity import (
     BILL_FIELD_LABELS, diff_fields, record_activity, snapshot_bill_fields,
 )
+from apps.common.services.suggestions import (
+    remember_party_choices,
+)
 from apps.common.services import approval as approval_service
 from apps.common.permissions import HasOrgPermission, requires
 
@@ -1505,6 +1508,11 @@ def vendor_bill_verify_view(request, org_id, bill_id):
                 # The change set is the point of the event: a timeline
                 # that only says "verified" cannot answer what the
                 # operator altered.
+                # Correction N3: remember this party's picks so the next
+                # bill from them can offer them. Best effort by design.
+                remember_party_choices(
+                    updated_bill, module="zoho", bill_type="vendor",
+                )
                 _changes = diff_fields(
                     _before_verify,
                     snapshot_bill_fields(updated_bill),

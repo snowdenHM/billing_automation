@@ -25,6 +25,9 @@ from apps.common.models import BillActivity
 from apps.common.services.activity import (
     BILL_FIELD_LABELS, diff_fields, record_activity, snapshot_bill_fields,
 )
+from apps.common.services.suggestions import (
+    remember_party_choices,
+)
 from apps.common.utils import get_organization_from_request
 
 from .helpers import get_zoho_credentials, refresh_zoho_access_token
@@ -183,6 +186,16 @@ def zoho_payment_verify_base(
 
             # The change set is the point of the event: a timeline that
             # only says "verified" cannot answer what the operator altered.
+            # Correction N3: remember this party's picks. One helper
+            # serves payment and receipt, so the type comes from the
+            # model it was handed rather than a second argument.
+            remember_party_choices(
+                updated, module="zoho",
+                bill_type=(
+                    "payment" if "Payment" in analysed_model.__name__
+                    else "receipt"
+                ),
+            )
             _changes = diff_fields(
                 _before_verify,
                 snapshot_bill_fields(updated),

@@ -32,6 +32,9 @@ from apps.common.models import BillActivity
 from apps.common.services.activity import (
     BILL_FIELD_LABELS, diff_fields, record_activity, snapshot_bill_fields,
 )
+from apps.common.services.suggestions import (
+    remember_party_choices,
+)
 from apps.common.utils import (
     get_organization_from_request, calculate_string_similarity,
     safe_get_nested, parse_bill_date, normalize_company_name,
@@ -1022,6 +1025,12 @@ def expense_bill_verify(request, org_id):
         # Update bill status to verified
         bill.status = TallyExpenseBill.BillStatus.VERIFIED
         bill.save(update_fields=['status'])
+        # Correction N3: what the operator picked for this party is
+        # kept, so the next bill from them can offer it instead of
+        # asking again. Best effort by design — see the service.
+        remember_party_choices(
+            verified_bill, module="tally", bill_type="expense",
+        )
         _verify_changes = diff_fields(
             _before_verify,
             snapshot_bill_fields(verified_bill),

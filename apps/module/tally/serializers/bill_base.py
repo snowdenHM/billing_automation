@@ -420,6 +420,32 @@ class BaseBillDetailSerializer(serializers.ModelSerializer):
     # rejects — so the document pane on every detail page showed "You do
     # not have access to this file" where the bill should be.
     file = serializers.SerializerMethodField()
+    # Correction N3: what this organisation picks for this party, for
+    # the fields this voucher has left empty. Offered on the page, never
+    # written to the voucher — and deliberately not added to
+    # ``get_structured_*``, which the sync endpoint also calls, so the
+    # Tally payload is untouched.
+    suggestions = serializers.SerializerMethodField()
+
+    def get_suggestions(self, obj):
+        from apps.common.services.suggestions import suggest_party_choices
+
+        if not self.analyzed_bill_model:
+            return {}
+        analyzed_bill = self.analyzed_bill_model.objects.filter(
+            selected_bill=obj
+        ).first()
+        if analyzed_bill is None:
+            return {}
+        # The type comes from the model rather than a list per subclass:
+        # TallyPaymentAnalyzedBill -> "payment".
+        name = self.analyzed_bill_model.__name__
+        bill_type = (
+            name.removeprefix("Tally").removesuffix("AnalyzedBill").lower()
+        )
+        return suggest_party_choices(
+            analyzed_bill, module="tally", bill_type=bill_type,
+        )
 
     def get_file(self, obj):
         """A short-lived, HMAC-signed URL for the bill file.
@@ -438,12 +464,13 @@ class BaseBillDetailSerializer(serializers.ModelSerializer):
         'status', 'process', 'uploaded_by', 'uploaded_by_username',
         'organization_name', 'tally_synced', 'tally_sync_message',
         'created_at', 'updated_at', 'analyzed_bill', 'next_bill',
-        'previous_bill',
+        'previous_bill', 'suggestions',
     ]
 
     base_read_only_fields = [
         'id', 'created_at', 'updated_at', 'uploaded_by_username',
         'organization_name', 'analyzed_bill', 'next_bill', 'previous_bill',
+        'suggestions',
     ]
 
     def get_analyzed_bill(self, obj):

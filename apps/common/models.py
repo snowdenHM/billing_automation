@@ -986,3 +986,84 @@ class OnboardingStep(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class PartyFieldChoice(models.Model):
+    """What this organisation actually picks for this party, per field.
+
+    Correction N3. The reader proposes a ledger or a mode and the
+    operator corrects it, on the same vendor, every month. The
+    correction was never kept, so the same pick was made again on the
+    next bill.
+
+    Same two rules that keep ``item_memory`` safe, for the same reasons:
+
+    * **Scoped to the party and the organisation.** One supplier's
+      habits must not reach another's bill, and one client's must never
+      reach another client's. Every read filters on both.
+    * **Exact, never fuzzy, and counted.** A wrong auto-filled field is
+      worse than an empty one — nobody re-reads a field that already
+      looks filled. So a value is only ever offered once it has been
+      chosen more than once and is the clear leader, and it is offered
+      rather than written.
+
+    Addressed by ``(module, bill_type, party_key, field)`` rather than a
+    ForeignKey to the party: the parties live in two apps under
+    different models, and the memory has to outlive the row it learned
+    from.
+    """
+
+    class Module(models.TextChoices):
+        TALLY = "tally", "Tally"
+        ZOHO = "zoho", "Zoho"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    organization = models.ForeignKey(
+        "organizations.Organization", on_delete=models.CASCADE,
+        related_name="party_field_choices",
+    )
+    module = models.CharField(max_length=16, choices=Module.choices)
+    bill_type = models.CharField(max_length=16)
+
+    #: The party's primary key where it has one, else its normalised
+    #: name. Keyed on the id in preference to the name because a vendor
+    #: renamed in Tally is still the same vendor.
+    party_key = models.CharField(max_length=255)
+    party_label = models.CharField(max_length=255, blank=True, default="")
+
+    field = models.CharField(max_length=64)
+    #: The chosen value as a string: a related row's primary key where
+    #: the field is a relation, the raw value otherwise. Kept as text so
+    #: one table serves both, and so a deleted ledger leaves a dead key
+    #: rather than cascading the memory away.
+    value = models.CharField(max_length=255)
+    value_label = models.CharField(max_length=255, blank=True, default="")
+
+    times_chosen = models.PositiveIntegerField(default=0)
+    last_chosen_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Party Field Choice"
+        verbose_name_plural = "Party Field Choices"
+        ordering = ("-times_chosen", "-last_chosen_at")
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "module", "bill_type",
+                        "party_key", "field", "value"],
+                name="partyfieldchoice_unique",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization", "module", "bill_type",
+                        "party_key", "field", "-times_chosen"],
+                name="partyfieldchoice_lookup_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.party_label or self.party_key}.{self.field} = "
+            f"{self.value_label or self.value} ({self.times_chosen}x)"
+        )

@@ -10,6 +10,7 @@ from unfold.admin import ModelAdmin as UnfoldModelAdmin
 
 from apps.common.models import (
     OnboardingStep,
+    PartyFieldChoice,
     SocialLink,
     TutorialArticle,
     TutorialResource,
@@ -88,3 +89,31 @@ class OnboardingStepAdmin(UnfoldModelAdmin):
     list_editable = ("is_active",)
     list_filter = ("is_active",)
     fields = ("title", "description", "link", "link_label", "is_active", "sort_order")
+
+
+@admin.register(PartyFieldChoice)
+class PartyFieldChoiceAdmin(UnfoldModelAdmin):
+    """What each party's picks have taught the system.
+
+    Here so a wrong memory can be found and deleted. Nothing is editable
+    — a hand-typed count would be a claim about history that never
+    happened, and the row is rebuilt by the next verify anyway.
+    """
+
+    list_display = (
+        "party_label", "field", "value_label", "times_chosen",
+        "module", "bill_type", "organization", "last_chosen_at",
+    )
+    list_filter = ("module", "bill_type", "field", "organization")
+    search_fields = ("party_label", "value_label", "field")
+    readonly_fields = (
+        "organization", "module", "bill_type", "party_key", "party_label",
+        "field", "value", "value_label", "times_chosen", "last_chosen_at",
+        "created_at",
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
