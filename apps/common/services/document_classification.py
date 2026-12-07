@@ -179,8 +179,7 @@ def describe_rejection(file_name, verdict):
         "reason": verdict.get("reason") or "This file does not look like a bill.",
         "detected_type": readable,
         "confidence": round(float(verdict.get("confidence") or 0.0), 2),
-        "message": (
-            f'"{file_name}" looks like a {readable}, not a bill, so it was not '
-            f"uploaded. Please upload an invoice, bill or receipt."
-        ),
+        # Callers that store the file instead of discarding it replace
+        # this with wording that says where it went.
+        "message": f'"{file_name}" looks like a {readable}, not a bill.',
     }

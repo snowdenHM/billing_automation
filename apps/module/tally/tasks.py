@@ -281,10 +281,7 @@ def _screen_document_is_bill(bill, bill_type):
     # and is misleading now that the file is already stored.
     detected = (verdict.get('document_type') or 'other').replace('_', ' ')
     detail = verdict.get('reason') or ''
-    reason = (
-        f"This looks like a {detected}, not a bill, so it was not analysed "
-        f"and has been moved to Trash. Restore it from there if this was wrong."
-    )
+    reason = f"Looks like a {detected}, not a bill — moved to Trash."
     if detail:
         reason = f"{reason}\n{detail}"
 

@@ -730,8 +730,7 @@ def bills_upload_base(
             response_data['rejected_files'] = rejected_files
             response_data['files_rejected'] = len(rejected_files)
             response_data['rejection_message'] = (
-                f"{len(rejected_files)} file(s) were not uploaded because they "
-                "do not look like bills."
+                f"{len(rejected_files)} file(s) were not bills."
             )
 
         if upload_warnings:

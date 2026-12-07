@@ -261,9 +261,7 @@ def zoho_bills_upload_base(
                         verdict.get('document_type') or 'other'
                     ).replace('_', ' ')
                     reason = (
-                        f"This looks like a {detected}, not a bill, so it was "
-                        f"not analysed and has been moved to Trash. Restore it "
-                        f"from there if this was wrong."
+                        f"Looks like a {detected}, not a bill — moved to Trash."
                     )
                     if verdict.get('reason'):
                         reason = f"{reason}\n{verdict['reason']}"
@@ -297,9 +295,8 @@ def zoho_bills_upload_base(
                     rejection['bill_id'] = str(rejected_bill.id)
                     rejection['message'] = (
                         f'"{uploaded_file.name}" looks like a '
-                        f'{rejection["detected_type"]}, not a bill, so it was '
-                        f"not analysed and has been moved to Trash. Restore it "
-                        f"from there if this was wrong."
+                        f'{rejection["detected_type"]}, not a bill — moved to '
+                        f"Trash."
                     )
                     rejected_files.append(rejection)
 
@@ -482,9 +479,8 @@ def zoho_bills_upload_base(
                 return Response({
                     'error': 'No Bills Uploaded',
                     'detail': (
-                        'None of the uploaded files look like bills or '
-                        'invoices. They have been moved to Trash — restore '
-                        'any of them from there if this was wrong.'
+                        'None of the uploaded files look like bills. '
+                        'Moved to Trash.'
                     ),
                     'rejected_files': rejected_files,
                     'files_rejected': len(rejected_files),
@@ -530,9 +526,8 @@ def zoho_bills_upload_base(
                 response_data['rejected_files'] = rejected_files
                 response_data['files_rejected'] = len(rejected_files)
                 response_data['rejection_message'] = (
-                    f"{len(rejected_files)} file(s) do not look like bills and "
-                    "were moved to Trash. Restore them from there if this "
-                    "was wrong."
+                    f"{len(rejected_files)} file(s) were not bills — "
+                    "moved to Trash."
                 )
 
             if upload_warnings:
@@ -609,8 +604,8 @@ def zoho_bills_upload_base(
             response_data['rejected_files'] = rejected_files
             response_data['files_rejected'] = len(rejected_files)
             response_data['rejection_message'] = (
-                f"{len(rejected_files)} file(s) do not look like bills and "
-                "were moved to Trash. Restore them from there if this was wrong."
+                f"{len(rejected_files)} file(s) were not bills — "
+                "moved to Trash."
             )
 
         _attach_upload_warnings(response_data, upload_warnings, all_duplicate_warnings, label)
