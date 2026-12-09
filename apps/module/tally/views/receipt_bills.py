@@ -2316,7 +2316,7 @@ def prepare_receipt_sync_data(analyzed_bill, organization):
     _settled = _money(analyzed_bill.total)
     if _tds:
         _settled += (
-            -_tds if _dc(analyzed_bill.tds_debit_or_credit or "credit") == _dc(analyzed_bill.customer_debit_or_credit or "credit")
+            -_tds if _dc(analyzed_bill.tds_debit_or_credit) == _dc(analyzed_bill.customer_debit_or_credit)
             else _tds
         )
 
@@ -2334,9 +2334,7 @@ def prepare_receipt_sync_data(analyzed_bill, organization):
             "amount": _fmt_money(_settled),
             "ledger": receipt_mode_ledger.name or "Unknown Receipt Mode",
             **({"parent": _pm_parent} if RECEIPT_EMIT_LEDGER_EXTRAS else {}),
-            "debit_or_credit": _dc(
-                analyzed_bill.customer_debit_or_credit or "credit"
-            ),
+            "debit_or_credit": _dc(analyzed_bill.customer_debit_or_credit),
         })
 
     # Receipt item lines — booked against the chart-of-accounts ledger

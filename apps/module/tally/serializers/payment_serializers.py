@@ -150,6 +150,9 @@ class TallyPaymentAnalyzedBillSerializer(serializers.ModelSerializer):
             # round_off was missing → save persisted but reload dropped it.
             "round_off", "round_off_taxes", "round_off_debit_or_credit",
             "note", "consolidate", "is_reverse_charge", "lines_include_gst", "products", "created_at",
+            # Read-only: the intra/inter-state call is the verify view's; the
+            # UI reads it to split a seeded RCM row into CGST and SGST.
+            "gst_type",
             # Read-only: the currency and the rate a bill posts at are
             # written only by the forex endpoint, which freezes the rate
             # when the operator accepts it. Letting verify rewrite them
@@ -158,7 +161,7 @@ class TallyPaymentAnalyzedBillSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             "id", "created_at", "vendor_name", "payment_mode_name",
-            "selected_bill_name", "products",
+            "selected_bill_name", "products", "gst_type",
             "currency", "exchange_rate", "exchange_rate_source", "exchange_rate_reference", "exchange_rate_at",
         ]
 

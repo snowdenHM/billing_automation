@@ -27,6 +27,7 @@ removes nothing.
 """
 
 import logging
+import re
 from decimal import Decimal
 
 from django.db import transaction
@@ -48,7 +49,7 @@ def _gst_line_model(analyzed_bill):
     }.get(type(analyzed_bill).__name__, (None, None))
 
 
-def rcm_ledger_for(organization, tax_type):
+def rcm_ledger_for(organization, tax_type, rate=None):
     """The RCM payable ledger for *tax_type*, or None.
 
     Scoped to ``TallyConfig.rcm_parents``, which is deliberately a group
@@ -57,8 +58,10 @@ def rcm_ledger_for(organization, tax_type):
     posting the liability to the credit ledger would cancel the credit
     out instead of recording it.
 
-    Picks the ledger whose name mentions the tax type, falling back to
-    the first in the group so a single combined RCM ledger also works.
+    Picks the ledger whose name mentions the tax type and, when *rate*
+    is given, the slab too — an 18% row belongs in "IGST RCM @ 18%",
+    not in whichever IGST ledger sorts first. Falls back to the first in
+    the group so a single combined RCM ledger also works.
     """
     from .models import Ledger, TallyConfig
 
@@ -69,22 +72,73 @@ def rcm_ledger_for(organization, tax_type):
     if not parents.exists():
         return None
 
-    candidates = Ledger.objects.filter(
+    candidates = list(Ledger.objects.filter(
         organization=organization, parent__in=parents,
-    ).order_by("name")
+    ).order_by("name"))
     needle = (tax_type or "").lower()
-    for ledger in candidates:
-        if needle and needle in (ledger.name or "").lower():
-            return ledger
-    return candidates.first()
+    pool = [l for l in candidates if needle and needle in (l.name or "").lower()]
+    pool = pool or candidates
+    if not pool:
+        return None
+
+    slab = re.search(r"([\d.]+)", str(rate or ""))
+    if slab:
+        want = re.compile(r"(?<![\d.])" + re.escape(slab.group(1)) + r"\s*%")
+        for ledger in pool:
+            if want.search(ledger.name or ""):
+                return ledger
+    return pool[0]
 
 
 def _is_rcm_line(line):
     return (line.rate or "").startswith(RCM_RATE_MARKER)
 
 
+def rcm_choices_from_payload(gst_lines_payload, organization):
+    """The ledger the operator picked for each liability row, by key.
+
+    The save wipes and recreates the GST rows from the payload and skips
+    the liability rows, so without this their ledger would fall back to
+    the automatic pick on every save.
+    """
+    from .models import Ledger, TallyConfig
+
+    choices = {}
+    if not isinstance(gst_lines_payload, list):
+        return choices
+    config = TallyConfig.objects.filter(organization=organization).first()
+    parents = list(config.rcm_parents.all()) if config else []
+    if not parents:
+        return choices
+    for entry in gst_lines_payload:
+        if not isinstance(entry, dict):
+            continue
+        rate = str(entry.get("rate") or "").strip()
+        if not rate.startswith(RCM_RATE_MARKER):
+            continue
+        ledger_id = entry.get("ledger") or entry.get("ledger_id")
+        if not ledger_id or isinstance(ledger_id, (dict, list)):
+            continue
+        # Only a ledger from the RCM group counts. The input-credit
+        # pool is a click away in the same dropdown, and posting the
+        # liability there would cancel the credit out.
+        try:
+            ledger = Ledger.objects.get(
+                id=ledger_id, organization=organization, parent__in=parents,
+            )
+        except Exception:
+            continue
+        key = (
+            (entry.get("tax_type") or "").upper().strip(),
+            str(_money(entry.get("amount"))),
+            rate[len(RCM_RATE_MARKER):].strip(),
+        )
+        choices[key] = ledger
+    return choices
+
+
 @transaction.atomic
-def sync_rcm_lines(analyzed_bill, organization=None):
+def sync_rcm_lines(analyzed_bill, organization=None, chosen=None):
     """Bring the RCM credit lines in step with the bill's GST lines.
 
     Returns ``(created, removed)``. Idempotent: run it after every save
@@ -131,7 +185,9 @@ def sync_rcm_lines(analyzed_bill, organization=None):
     for (tax_type, amount, rate), count in wanted.items():
         shortfall = count - have.get((tax_type, amount, rate), 0)
         for _ in range(max(0, shortfall)):
-            ledger = rcm_ledger_for(org, tax_type)
+            ledger = (chosen or {}).get((tax_type, amount, rate))
+            if ledger is None:
+                ledger = rcm_ledger_for(org, tax_type, rate)
             if ledger is None:
                 logger.warning(
                     "Reverse charge on bill %s: no RCM payable ledger configured "

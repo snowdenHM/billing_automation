@@ -73,7 +73,7 @@ from ..serializers import (
 )
 
 # OpenAI Client – no longer used directly; AI analysis is handled by common services
-from ..reverse_charge import RCM_RATE_MARKER, sync_rcm_lines
+from ..reverse_charge import RCM_RATE_MARKER, rcm_choices_from_payload, sync_rcm_lines
 
 logger = logging.getLogger(__name__)
 
@@ -1277,9 +1277,14 @@ def update_analyzed_expense_bill_data(analyzed_bill, analyzed_data, organization
             if ledgers_by_type['IGST']:
                 analyzed_bill.igst_taxes = ledgers_by_type['IGST']
 
-            # Reverse charge, after the rollup above so the bill-level
-            # totals count the input side once rather than twice.
-            sync_rcm_lines(analyzed_bill, organization)
+        # Reverse charge, after any rollup above so the bill-level totals
+        # count the input side once rather than twice. Run even when the
+        # save omits ``gst_lines`` — it reads the stored rows, so the flag
+        # and the liability rows cannot drift apart.
+        sync_rcm_lines(
+            analyzed_bill, organization,
+            chosen=rcm_choices_from_payload(gst_lines_payload, organization),
+        )
 
         # Determine GST type — bill-level first, gst_lines sum as fallback.
         # A mixed-rate bill's bill-level fields may be zero while gst_lines
