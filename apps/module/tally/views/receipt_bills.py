@@ -419,9 +419,9 @@ def process_receipt_analysis_data(bill, json_data, organization):
                     "note": "AI Analyzed Receipt Bill with Automation",
                     "organization": organization,
                     "gst_type": gst_type,
-                    "igst_debit_or_credit": "debit",
-                    "cgst_debit_or_credit": "debit",
-                    "sgst_debit_or_credit": "debit",
+                    "igst_debit_or_credit": "credit",
+                    "cgst_debit_or_credit": "credit",
+                    "sgst_debit_or_credit": "credit",
                     # Correction 28: tax the customer withheld out of
                     # what they owed us is receivable from the
                     # department — an asset, so a debit. The model
@@ -1382,9 +1382,9 @@ def update_analyzed_receipt_bill_data(analyzed_bill, analyzed_data, organization
                         ledger = find_or_create_receipt_tax_ledger(
                             str(ledger_id), tax_type, organization,
                         )
-                dc = (entry.get('debit_or_credit') or 'debit').lower().strip()
+                dc = (entry.get('debit_or_credit') or 'credit').lower().strip()
                 if dc not in ('debit', 'credit'):
-                    dc = 'debit'
+                    dc = 'credit'
 
                 TallyReceiptGstLine.objects.create(
                     organization=organization,

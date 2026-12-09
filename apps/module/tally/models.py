@@ -3115,7 +3115,7 @@ class TallyReceiptAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
         related_name="igst_tally_receipt_analysed_bills",
     )
     igst_debit_or_credit = models.CharField(
-        choices=DebitCredit.choices, max_length=10, blank=True, null=True, default=DebitCredit.DEBIT,
+        choices=DebitCredit.choices, max_length=10, blank=True, null=True, default=DebitCredit.CREDIT,
     )
     cgst = models.DecimalField(max_digits=12, decimal_places=2, blank=True, null=True, default=Decimal("0"))
     cgst_taxes = models.ForeignKey(
@@ -3123,7 +3123,7 @@ class TallyReceiptAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
         related_name="cgst_tally_receipt_analysed_bills",
     )
     cgst_debit_or_credit = models.CharField(
-        choices=DebitCredit.choices, max_length=10, blank=True, null=True, default=DebitCredit.DEBIT,
+        choices=DebitCredit.choices, max_length=10, blank=True, null=True, default=DebitCredit.CREDIT,
     )
     sgst = models.DecimalField(max_digits=12, decimal_places=2, blank=True, null=True, default=Decimal("0"))
     sgst_taxes = models.ForeignKey(
@@ -3131,7 +3131,7 @@ class TallyReceiptAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
         related_name="sgst_tally_receipt_analysed_bills",
     )
     sgst_debit_or_credit = models.CharField(
-        choices=DebitCredit.choices, max_length=10, blank=True, null=True, default=DebitCredit.DEBIT,
+        choices=DebitCredit.choices, max_length=10, blank=True, null=True, default=DebitCredit.CREDIT,
     )
 
     tds = models.DecimalField(max_digits=12, decimal_places=2, blank=True, null=True, default=Decimal("0"))
@@ -3310,7 +3310,7 @@ class TallyReceiptGstLine(BaseOrgModel):
         related_name="tally_receipt_gst_lines",
     )
     debit_or_credit = models.CharField(
-        max_length=10, choices=DebitCredit.choices, default=DebitCredit.DEBIT,
+        max_length=10, choices=DebitCredit.choices, default=DebitCredit.CREDIT,
     )
 
     created_at = models.DateTimeField(auto_now_add=True)

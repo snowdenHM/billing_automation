@@ -280,15 +280,7 @@ class TallyConfigViewSet(viewsets.ModelViewSet):
         if not parent_type:
             return Response({"error": "parent_type parameter is required"}, status=status.HTTP_400_BAD_REQUEST)
 
-        valid_parent_types = [
-            "igst_parents", "cgst_parents", "sgst_parents", "vendor_parents",
-            "chart_of_accounts_parents", "chart_of_accounts_expense_parents",
-            "tds_parents", "payment_parents",
-            "round_off_parents", "cess_parents", "discount_parents", "freight_parents",
-            # Sales side.
-            "customer_parents", "sales_coa_parents", "receipt_parents",
-            "rcm_parents",
-        ]
+        valid_parent_types = parent_group_fields()
         if parent_type not in valid_parent_types:
             return Response(
                 {"error": f'Invalid parent_type. Must be one of: {", ".join(valid_parent_types)}'},

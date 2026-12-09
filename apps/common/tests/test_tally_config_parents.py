@@ -29,6 +29,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from apps.module.tally.models import ParentLedger, TallyConfig
+from apps.module.tally.views.config import parent_group_fields
 from apps.organizations.models import Organization, OrgMembership
 
 User = get_user_model()
@@ -191,6 +192,48 @@ class TallyConfigParentSaveTests(APITestCase):
         )
         config = TallyConfig.objects.get(organization=self.org)
         self.assertEqual(config.customer_parents.count(), 1)
+
+
+class ParentTypeLedgerLookupTests(APITestCase):
+    """Every group the config writes must also be readable by name.
+
+    Two endpoints answer ``?parent_type=<group>``: the one under
+    ``configs/`` that the setup page uses, and the one under
+    ``parent-ledgers/``. The second carried a hand-written list of
+    acceptable groups that had fallen eight groups behind the model, so
+    the sales, receipt, RCM and adjustment groups came back
+    ``400 Invalid parent_type`` from it.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            email="lookup@tally.test", password="x-test-pass-123",
+        )
+        cls.org = Organization.objects.create(
+            name="Lookup Org", owner=cls.user, created_by=cls.user,
+        )
+        OrgMembership.objects.create(
+            organization=cls.org, user=cls.user, role=OrgMembership.ADMIN,
+        )
+        TallyConfig.objects.get_or_create(organization=cls.org)
+
+    def setUp(self):
+        self.client.force_authenticate(self.user)
+
+    def test_both_endpoints_accept_every_group(self):
+        for route in (
+            "tally:tally-config-get-ledgers-by-parent-type",
+            "tally:parent-ledger-get-ledgers-by-parent-type",
+        ):
+            url = reverse(route, args=[self.org.id])
+            for name in parent_group_fields():
+                response = self.client.get(url, {"parent_type": name})
+                self.assertNotEqual(
+                    response.status_code, status.HTTP_400_BAD_REQUEST,
+                    f"{route} rejected {name} as an invalid parent_type. The "
+                    f"accepted list must come from the model.",
+                )
 
 
 class AdjustmentLedgerPlacementTests(APITestCase):

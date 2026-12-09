@@ -1,4 +1,6 @@
-"""TDS on a receipt is receivable, so it posts as a debit.
+"""Which way round the sides go on a receipt voucher.
+
+TDS on a receipt is receivable, so it posts as a debit.
 
 The model, the analysis path and the screen all default to debit. The
 sync payload disagreed: where the stored side was NULL it read the
@@ -15,7 +17,7 @@ from django.test import TestCase
 
 from apps.module.tally.models import (
     Ledger, ParentLedger, TallyReceiptAnalyzedBill,
-    TallyReceiptAnalyzedProduct, TallyReceiptBill,
+    TallyReceiptAnalyzedProduct, TallyReceiptBill, TallyReceiptGstLine,
 )
 from apps.module.tally.views.receipt_bills import prepare_receipt_sync_data
 from apps.organizations.models import Organization
@@ -112,3 +114,83 @@ class ReceiptTdsSideTests(TestCase):
             "money arriving was posted as a credit",
         )
         self.assertEqual(bank[0]["amount"], "52200.00")
+
+
+class ReceiptGstSideTests(TestCase):
+    """A receipt is money arriving, so its GST is output tax — a credit.
+
+    Stored as a debit the voucher could not balance: the bank row takes
+    the gross while only the income line is credited.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            email="receipt-gst@tally.test", password="x-test-pass-123",
+        )
+        cls.org = Organization.objects.create(
+            name="Receipt GST Org", owner=cls.user, created_by=cls.user,
+        )
+
+    def setUp(self):
+        self.parent = ParentLedger.objects.create(
+            organization=self.org, parent="Sundry Debtors",
+        )
+        self.customer = self._ledger("Acme Buyers")
+        self.bank = self._ledger("HDFC Bank")
+        self.igst = self._ledger("Output IGST 18%")
+        self.sales = self._ledger("Consulting Income")
+
+    def _ledger(self, name):
+        return Ledger.objects.create(
+            organization=self.org, name=name, parent=self.parent,
+        )
+
+    def _voucher(self):
+        bill = TallyReceiptBill.objects.create(
+            organization=self.org, uploaded_by=self.user,
+            bill_munshi_name="BM-GST-1",
+        )
+        analysed = TallyReceiptAnalyzedBill.objects.create(
+            organization=self.org, selected_bill=bill,
+            customer=self.customer, receipt_mode=self.bank,
+            total=Decimal("11800.00"),
+            igst=Decimal("1800.00"), igst_taxes=self.igst,
+        )
+        TallyReceiptAnalyzedProduct.objects.create(
+            organization=self.org, receipt_bill=analysed,
+            item_details="Consulting", chart_of_accounts=self.sales,
+            amount=Decimal("10000.00"), debit_or_credit="credit",
+        )
+        return analysed
+
+    def test_a_new_gst_line_defaults_to_credit(self):
+        analysed = self._voucher()
+        line = TallyReceiptGstLine.objects.create(
+            organization=self.org, receipt_bill=analysed,
+            rate="18%", tax_type="IGST", amount=Decimal("1800.00"),
+            ledger=self.igst,
+        )
+        self.assertEqual(line.debit_or_credit, "credit")
+
+    def test_the_bill_level_gst_sides_default_to_credit(self):
+        analysed = self._voucher()
+        for field in (
+            "igst_debit_or_credit", "cgst_debit_or_credit", "sgst_debit_or_credit",
+        ):
+            self.assertEqual(getattr(analysed, field), "credit", field)
+
+    def test_a_gst_bearing_receipt_balances(self):
+        analysed = self._voucher()
+        TallyReceiptGstLine.objects.create(
+            organization=self.org, receipt_bill=analysed,
+            rate="18%", tax_type="IGST", amount=Decimal("1800.00"),
+            ledger=self.igst,
+        )
+        payload = prepare_receipt_sync_data(analysed, self.org)
+        debit, credit = _sides(payload)
+        self.assertEqual(
+            debit, credit,
+            "GST on the wrong side left the receipt unbalanced",
+        )
+        self.assertEqual(debit, Decimal("11800.00"))
