@@ -8,7 +8,7 @@ import logging
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema, OpenApiParameter
 from drf_spectacular.openapi import OpenApiTypes
-from rest_framework import viewsets, status
+from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 
@@ -252,6 +252,21 @@ class TallyConfigViewSet(viewsets.ModelViewSet):
 
     # Alias for backward compatibility
     get_organization = _get_organization
+
+    def perform_create(self, serializer):
+        # The organization is not a serializer field, so a plain create
+        # left it null and the insert failed. It comes from the URL,
+        # already checked against the caller's own org.
+        organization = self._get_organization()
+        if TallyConfig.objects.filter(organization=organization).exists():
+            raise serializers.ValidationError(
+                "This organisation already has a Tally configuration. "
+                "Update that one instead."
+            )
+        serializer.save(organization=organization)
+
+    def perform_update(self, serializer):
+        serializer.save(organization=self._get_organization())
 
     def get_serializer_context(self):
         context = super().get_serializer_context()

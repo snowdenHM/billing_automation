@@ -63,6 +63,23 @@ class GstRateLedgerMappingSerializer(serializers.ModelSerializer):
         ]
 
 
+def _parent_group_field_names():
+    """Every ParentLedger many-to-many on TallyConfig."""
+    return [
+        field.name
+        for field in TallyConfig._meta.many_to_many
+        if field.related_model is ParentLedger
+    ]
+
+
+def _scope(field, queryset):
+    """Point a related field at *queryset*, through its child when many."""
+    child = getattr(field, "child_relation", None)
+    if child is not None:
+        child.queryset = queryset
+    field.queryset = queryset
+
+
 class TallyConfigSerializer(serializers.ModelSerializer):
     # Use PrimaryKeyRelatedField for ManyToMany relationships to avoid serialization issues
     igst_parents = serializers.PrimaryKeyRelatedField(
@@ -249,15 +266,21 @@ class TallyConfigSerializer(serializers.ModelSerializer):
             else ParentLedger.objects.none()
         )
 
-        # Set queryset for all ManyToMany fields
-        for field_name in ['igst_parents', 'cgst_parents', 'sgst_parents',
-                          'vendor_parents', 'chart_of_accounts_parents',
-                          'chart_of_accounts_expense_parents', 'tds_parents', 'payment_parents',
-                          'round_off_parents', 'cess_parents', 'discount_parents', 'freight_parents',
-                          'customer_parents', 'sales_coa_parents', 'receipt_parents',
-                          'rcm_parents']:
-            if field_name in self.fields:
-                self.fields[field_name].queryset = org_queryset
+        # Every ParentLedger group on the model, derived rather than
+        # listed: a hand-written copy of these names is what dropped
+        # four groups once already.
+        #
+        # ``many=True`` wraps the field in a ManyRelatedField, and it is
+        # the child that validates a pk. Assigning to the wrapper left
+        # the child on the empty queryset it was declared with, so every
+        # write through this serializer answered "object does not
+        # exist". Nothing caught it because the setup page saves through
+        # the config/save view, which does not use this serializer.
+        for field_name in _parent_group_field_names():
+            field = self.fields.get(field_name)
+            if field is None:
+                continue
+            _scope(field, org_queryset)
 
         # New adjustment FKs pick from the org's full Chart of Accounts.
         ledger_qs = (
@@ -270,8 +293,9 @@ class TallyConfigSerializer(serializers.ModelSerializer):
                            'cess_ledger_sales', 'discount_ledger_sales',
                            'freight_ledger_sales', 'round_off_ledger_sales',
                            'tds_ledger_sales'):
-            if field_name in self.fields:
-                self.fields[field_name].queryset = ledger_qs
+            field = self.fields.get(field_name)
+            if field is not None:
+                _scope(field, ledger_qs)
 
     class Meta:
         model = TallyConfig

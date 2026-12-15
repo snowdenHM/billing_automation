@@ -314,3 +314,64 @@ class AdjustmentLedgerPlacementTests(APITestCase):
             discount_parents=self.indirect,
         )
         self.assertEqual(self.place("PROBE COA", "COA"), "Purchase Accounts")
+
+
+class TallyConfigCreateTests(APITestCase):
+    """The REST create endpoint, which never set the organisation.
+
+    ``organization`` is not a serializer field, so ``POST
+    .../configs/`` reached the database with a null column and answered
+    500. Nothing in the frontend calls it — it saves through
+    ``config/save/`` — but an API-key client can, and did.
+
+    One config per organisation is what the rest of the code assumes:
+    every reader does ``filter(organization=...).first()``. A second row
+    would be written, answered 201, and then silently ignored by
+    everything, which is worse than the 500 it replaced.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            email="config-create@tally.test", password="x-test-pass-123",
+        )
+        cls.org = Organization.objects.create(
+            name="Create Org", owner=cls.user, created_by=cls.user,
+        )
+        OrgMembership.objects.create(
+            organization=cls.org, user=cls.user, role=OrgMembership.ADMIN,
+        )
+        cls.parent = ParentLedger.objects.create(
+            organization=cls.org, parent="Duties & Taxes",
+        )
+
+    def setUp(self):
+        self.client.force_authenticate(self.user)
+
+    def url(self):
+        return reverse("tally:tally-config-list", args=[self.org.id])
+
+    def test_create_sets_the_organisation_from_the_url(self):
+        response = self.client.post(
+            self.url(), {"tds_parents": [str(self.parent.id)]}, format="json",
+        )
+        self.assertEqual(
+            response.status_code, status.HTTP_201_CREATED, response.data,
+        )
+        config = TallyConfig.objects.get(organization=self.org)
+        self.assertEqual(
+            list(config.tds_parents.values_list("id", flat=True)),
+            [self.parent.id],
+        )
+
+    def test_a_second_config_is_refused(self):
+        TallyConfig.objects.create(organization=self.org)
+        response = self.client.post(self.url(), {}, format="json")
+        self.assertEqual(
+            response.status_code, status.HTTP_400_BAD_REQUEST, response.data,
+        )
+        self.assertEqual(
+            TallyConfig.objects.filter(organization=self.org).count(), 1,
+            "a duplicate config was written; every reader takes .first(), "
+            "so one of them would be ignored at random",
+        )

@@ -139,7 +139,7 @@ def tally_insights_view(request, org_id):
                 ][:3],
             })
 
-        # Analysed a week ago and still not synced: the queue that
+        # Uploaded a week ago and still not synced: the queue that
         # quietly grows while everything looks fine.
         old = bills.filter(created_at__lt=week_ago).exclude(
             status__iexact="Synced"
@@ -154,19 +154,32 @@ def tally_insights_view(request, org_id):
             })
 
     # ---- who we trade with most --------------------------------------
-    def top(analysed, party_field, limit=6):
-        rows = (
-            analysed.objects.filter(organization=organization)
-            .exclude(**{f"{party_field}__isnull": True})
-            .values(f"{party_field}__name")
-            .annotate(amount=Sum("total"), count=Count("id"))
-            .order_by("-amount")[:limit]
-        )
-        return [
-            {"name": r[f"{party_field}__name"], "amount": _f(r["amount"]),
-             "count": r["count"]}
-            for r in rows
-        ]
+    def top(sides, limit=6):
+        """Biggest parties across every voucher type on one side.
+
+        Read from all of them, not just purchase and sales: a party that
+        only ever appears on a journal, payment or receipt voucher was
+        invisible here. Trashed bills are excluded, as everywhere else
+        on this page — counting them made this the one card that
+        disagreed with the rest.
+        """
+        totals = {}
+        for _key, _bill, analysed, party_field in sides:
+            rows = (
+                analysed.objects.filter(
+                    organization=organization, selected_bill__isnull=False,
+                )
+                .exclude(selected_bill__deleted_at__isnull=False)
+                .exclude(**{f"{party_field}__isnull": True})
+                .values(f"{party_field}__name")
+                .annotate(amount=Sum("total"), count=Count("id"))
+            )
+            for r in rows:
+                name = r[f"{party_field}__name"]
+                entry = totals.setdefault(name, {"name": name, "amount": 0.0, "count": 0})
+                entry["amount"] += _f(r["amount"])
+                entry["count"] += r["count"]
+        return sorted(totals.values(), key=lambda e: -e["amount"])[:limit]
 
     return Response({
         "gst": {
@@ -180,6 +193,6 @@ def tally_insights_view(request, org_id):
             flagged, key=lambda r: r["created_at"], reverse=True
         )[:8],
         "stale_unsynced": sorted(stale, key=lambda r: -r["days"])[:8],
-        "top_vendors": top(TallyVendorAnalyzedBill, "vendor"),
-        "top_customers": top(TallySalesAnalyzedBill, "customer"),
+        "top_vendors": top(INPUT_SIDE),
+        "top_customers": top(OUTPUT_SIDE),
     })
