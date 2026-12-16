@@ -1,4 +1,4 @@
-from .ledger_serializers import LedgerSerializer, ParentLedgerSerializer, LedgerBulkCreateSerializer, StockItemSerializer, StockItemBulkCreateSerializer
+from .ledger_serializers import LedgerSerializer, ParentLedgerSerializer, LedgerBulkCreateSerializer, StockItemSerializer, StockItemBulkCreateSerializer, party_default_fields
 from .config_serializers import TallyConfigSerializer, GstRateLedgerMappingSerializer
 from .setup_guide_serializers import TallySetupStepSerializer
 from .bill_base import (
@@ -73,6 +73,7 @@ __all__ = [
     'BaseBillDetailSerializer',
     # Ledger/Config
     'LedgerSerializer',
+    'party_default_fields',
     'ParentLedgerSerializer',
     'LedgerBulkCreateSerializer',
     'StockItemSerializer',

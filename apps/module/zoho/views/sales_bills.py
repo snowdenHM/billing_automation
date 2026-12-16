@@ -50,6 +50,7 @@ from apps.common.services.suggestions import (
 )
 from apps.common.services import approval as approval_service
 from apps.common.permissions import HasOrgPermission, requires
+from apps.common.services.party_defaults import remember_zoho_party_account
 
 from apps.common.services.bill_analysis import analyze_bill_bytes, get_sales_bill_prompt
 from apps.common.services.duplicate_detection import check_duplicate_bill as _check_duplicate_bill_generic
@@ -654,6 +655,28 @@ def _update_sales_products(zoho_bill, products_data, organization):
     removed = set(existing) - processed
     if removed:
         SalesZohoProduct.objects.filter(id__in=removed, zohoBill=zoho_bill).delete()
+
+    _learn_party_default(zoho_bill, organization, 'customer')
+
+
+def _learn_party_default(zoho_bill, organization, party_field):
+    """Remember which account this party's lines are coded to.
+
+    The operator has just verified the document, so the accounts on it
+    are answers a person gave. Only an unambiguous document teaches —
+    see ``apps/common/services/party_defaults.py``. Never raises:
+    failing to learn must not fail the verify the user asked for.
+    """
+    try:
+        party = getattr(zoho_bill, party_field, None)
+        if party is None:
+            return
+        remember_zoho_party_account(
+            organization=organization, party=party,
+            products=list(zoho_bill.products.all()),
+        )
+    except Exception as exc:
+        logger.warning("Zoho party-default learning skipped (%s)", exc)
 
 
 def _update_sales_consolidated(zoho_bill, consolidate_prod_data, organization):

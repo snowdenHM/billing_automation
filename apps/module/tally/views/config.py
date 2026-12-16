@@ -18,7 +18,10 @@ from apps.organizations.models import Organization
 
 from decimal import Decimal, InvalidOperation
 
-from ..models import Ledger, ParentLedger, TallyConfig, GstRateLedgerMapping
+from ..models import (
+    Ledger, ParentLedger, PartyLedgerDefault, TallyConfig, GstRateLedgerMapping,
+)
+from ..serializers import party_default_fields
 
 
 def parent_group_fields():
@@ -283,6 +286,7 @@ class TallyConfigViewSet(viewsets.ModelViewSet):
         parameters=[
             OpenApiParameter(name="parent_type", required=True, type=OpenApiTypes.STR, location=OpenApiParameter.QUERY),
             OpenApiParameter(name="config_id", required=False, type=OpenApiTypes.UUID, location=OpenApiParameter.QUERY),
+            OpenApiParameter(name="with_defaults", required=False, type=OpenApiTypes.BOOL, location=OpenApiParameter.QUERY),
         ],
         responses={200: LedgerSerializer(many=True)},
     )
@@ -291,6 +295,13 @@ class TallyConfigViewSet(viewsets.ModelViewSet):
         """Get ledgers by parent type from TallyConfig."""
         parent_type = request.query_params.get("parent_type")
         config_id = request.query_params.get("config_id")
+        # ``?with_defaults=1`` carries each party's remembered default line
+        # ledger and stock item, the same five keys the ledger list sends.
+        # Opt-in: only the party dropdowns ask for it, and it joins a
+        # second table that means nothing for the other parent groups.
+        with_defaults = str(request.query_params.get("with_defaults", "")).lower() in {
+            "1", "true", "yes",
+        }
 
         if not parent_type:
             return Response({"error": "parent_type parameter is required"}, status=status.HTTP_400_BAD_REQUEST)
@@ -334,6 +345,16 @@ class TallyConfigViewSet(viewsets.ModelViewSet):
                 .order_by("parent__parent", "name")
             )
 
+            defaults_by_party = {}
+            if with_defaults:
+                # One query for the whole list, not one per row.
+                defaults_by_party = {
+                    row.party_id: row
+                    for row in PartyLedgerDefault.objects
+                    .filter(organization=organization)
+                    .select_related("ledger", "stock_item")
+                }
+
             grouped_ledgers = {}
             total_ledgers = 0
             for ledger in ledgers:
@@ -356,6 +377,11 @@ class TallyConfigViewSet(viewsets.ModelViewSet):
                         "opening_balance": str(ledger.opening_balance),
                         "gst_in": ledger.gst_in,
                         "company": ledger.company,
+                        **(
+                            party_default_fields(defaults_by_party.get(ledger.id))
+                            if with_defaults
+                            else {}
+                        ),
                     }
                 )
                 grouped_ledgers[parent_name]["ledger_count"] += 1

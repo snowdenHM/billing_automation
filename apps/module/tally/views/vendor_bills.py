@@ -37,6 +37,16 @@ from apps.common.services.line_gst import (
     assign_line_gst,
     line_rate_from_payload,
 )
+from apps.common.services.item_memory import (
+    normalise_description,
+    recall_item_choices,
+    remember_item_choice,
+)
+from apps.common.services.party_defaults import (
+    recall_party_default,
+    remember_party_default,
+    resolve_line_defaults,
+)
 from apps.common.utils import (
     get_organization_from_request,
     calculate_string_similarity,
@@ -391,9 +401,6 @@ def process_analysis_data(bill, json_data, organization):
                 # nobody has taught us anything yet.
                 _known_items = {}
                 try:
-                    from apps.common.services.item_memory import (
-                        normalise_description, recall_item_choices,
-                    )
                     _vendor_ledger = getattr(analyzed_bill, 'vendor', None)
                     if _vendor_ledger is not None:
                         _known_items = recall_item_choices(
@@ -406,6 +413,17 @@ def process_analysis_data(bill, json_data, organization):
                         )
                 except Exception as _exc:
                     logger.warning("Item recall skipped (%s)", _exc)
+
+                # And what this party posts to generally, for the
+                # wording nobody has taught yet. One row, one query.
+                _party_default = None
+                try:
+                    if _vendor_ledger is not None:
+                        _party_default = recall_party_default(
+                            organization=organization, party=_vendor_ledger,
+                        )
+                except Exception as _exc:
+                    logger.warning("Party default recall skipped (%s)", _exc)
 
                 _gst_lines = []
                 for _it in items:
@@ -524,8 +542,11 @@ def process_analysis_data(bill, json_data, organization):
                         _mapped = _known_items.get(
                             normalise_description(item.get('description'))
                         )
-                        if _mapped is not None and _mapped.ledger_id:
-                            item_ledger = _mapped.ledger
+                        item_ledger, _item_name = resolve_line_defaults(
+                            mapped=_mapped,
+                            party_default=_party_default,
+                            rate_based_ledger=item_ledger,
+                        )
 
                         product = TallyVendorAnalyzedProduct(
                             vendor_bill_analyzed=analyzed_bill,
@@ -540,11 +561,7 @@ def process_analysis_data(bill, json_data, organization):
                             # the normalised key only — a wrong item is
                             # worse than an empty one, because nobody
                             # re-reads a field that looks filled.
-                            item_name=(
-                                _mapped.stock_item.name
-                                if _mapped is not None and _mapped.stock_item_id
-                                else None
-                            ),
+                            item_name=_item_name,
                             taxes=item_ledger,  # 🎯 Line item ledger from chart_of_accounts_parents (Purchase Accounts)
                             product_gst=formatted_gst_rate,   # 🎯 Auto-assigned GST rate with % format
                             igst=item_igst_rounded,  # 🎯 Individual item IGST
@@ -1094,6 +1111,28 @@ def process_existing_analysis_data(bill, existing_data, organization):
             )
             _existing_idx = 0
 
+            # Re-analysing a bill used to apply no memory at all, so the
+            # second analysis of the same document produced a different
+            # line ledger from the first. Same recall as the fresh path,
+            # same precedence.
+            _known_items = {}
+            _party_default = None
+            try:
+                _party_ledger = getattr(analyzed_bill, 'vendor', None)
+                if _party_ledger is not None:
+                    _known_items = recall_item_choices(
+                        organization=organization, party=_party_ledger,
+                        descriptions=[
+                            pd['item'].get('description')
+                            for pd in product_instances
+                        ],
+                    )
+                    _party_default = recall_party_default(
+                        organization=organization, party=_party_ledger,
+                    )
+            except Exception as _exc:
+                logger.warning("[EXISTING] Memory recall skipped (%s)", _exc)
+
             created_products = []
             for product_data in product_instances:
                 item = product_data['item']
@@ -1116,7 +1155,16 @@ def process_existing_analysis_data(bill, existing_data, organization):
                 # � AUTO-ASSIGN LINE ITEM LEDGER FROM CHART OF ACCOUNTS (EXISTING DATA)
                 logger.info(f"🏛️  [EXISTING] Finding line item ledger for product '{item.get('description', 'No desc')[:30]}...'")
                 item_ledger = find_appropriate_tax_ledger(organization, product_igst, product_cgst, product_sgst, ledger_type='product')
-                
+
+                _mapped = _known_items.get(
+                    normalise_description(item.get('description'))
+                )
+                item_ledger, _item_name = resolve_line_defaults(
+                    mapped=_mapped,
+                    party_default=_party_default,
+                    rate_based_ledger=item_ledger,
+                )
+
                 # Create product instance without validation
                 product = TallyVendorAnalyzedProduct(
                     vendor_bill_analyzed=analyzed_bill,
@@ -1124,6 +1172,7 @@ def process_existing_analysis_data(bill, existing_data, organization):
                     price=price,
                     quantity=quantity,
                     amount=amount,
+                    item_name=_item_name,
                     taxes=item_ledger,  # 🎯 Line item ledger from chart_of_accounts_parents
                     product_gst=normalize_product_gst(gst_rate),  # 🎯 Properly formatted GST rate
                     igst=product_igst,
@@ -2293,12 +2342,18 @@ def _learn_item_choices(analyzed_bill, organization):
     supplier is "FORTUNE SOYA 15LTR". Storing it means the next bill
     from the same vendor arrives with its items already picked.
 
+    The same verify also teaches the party-level default — the ledger
+    and item this vendor's bills post to — but only from a bill that
+    gives one unambiguous answer. See
+    ``apps/common/services/party_defaults.py``.
+
     Only the pairs the operator actually resolved are learned — a line
     with no stock item chosen teaches nothing. Never raises: failing to
     learn must not fail the verify the user asked for.
     """
     try:
-        from apps.common.services.item_memory import remember_item_choice
+        from types import SimpleNamespace
+
         from ..models import StockItem
 
         vendor = getattr(analyzed_bill, "vendor", None)
@@ -2307,7 +2362,19 @@ def _learn_item_choices(analyzed_bill, organization):
 
         items_by_name = {}
         learned = 0
-        for product in analyzed_bill.products.all():
+        products = list(analyzed_bill.products.all())
+
+        def _stock_item_for(product):
+            name = (product.item_name or "").strip()
+            if not name:
+                return None
+            if name not in items_by_name:
+                items_by_name[name] = StockItem.objects.filter(
+                    organization=organization, name=name
+                ).first()
+            return items_by_name[name]
+
+        for product in products:
             description = (product.item_details or "").strip()
             if not description:
                 continue
@@ -2317,15 +2384,7 @@ def _learn_item_choices(analyzed_bill, organization):
             # inventory sync is off and the operator only ever picks the
             # line ledger — which is the pick they then had to repeat on
             # every bill, for ever.
-            name = (product.item_name or "").strip()
-            stock_item = None
-            if name:
-                if name not in items_by_name:
-                    items_by_name[name] = StockItem.objects.filter(
-                        organization=organization, name=name
-                    ).first()
-                stock_item = items_by_name[name]
-
+            stock_item = _stock_item_for(product)
             ledger = getattr(product, "taxes", None)
             if stock_item is None and ledger is None:
                 continue
@@ -2341,6 +2400,19 @@ def _learn_item_choices(analyzed_bill, organization):
             logger.info(
                 "Learned %d item mapping(s) for vendor %s", learned, vendor
             )
+
+        # The party-level default, once for the whole bill. Only an
+        # unambiguous bill teaches one — see the service.
+        remember_party_default(
+            organization=organization, party=vendor,
+            products=[
+                SimpleNamespace(
+                    taxes=getattr(p, "taxes", None),
+                    stock_item=_stock_item_for(p),
+                )
+                for p in products
+            ],
+        )
     except Exception as exc:
         logger.warning("Item-mapping learning skipped (%s)", exc)
 

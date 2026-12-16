@@ -7,6 +7,7 @@ from .settings import (
     ZohoTaxesSerializer,
     ZohoTdsTcsSerializer,
     ZohoVendorCreditsSerializer,
+    zoho_party_default_fields,
 )
 
 from .sales_bills import (
@@ -42,6 +43,7 @@ __all__ = [
     "ZohoTaxesSerializer",
     "ZohoTdsTcsSerializer",
     "ZohoVendorCreditsSerializer",
+    "zoho_party_default_fields",
     # Sales invoices
     "SalesZohoProductSerializer",
     "SalesZohoConsolidatedProductSerializer",

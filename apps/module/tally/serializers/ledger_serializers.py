@@ -81,3 +81,27 @@ class StockItemBulkCreateSerializer(serializers.Serializer):
     Expects: {"STOCKITEM": [{"Name": "...", "Master_Id": "...", ...}, ...]}
     """
     STOCKITEM = StockItemSerializer(many=True)
+
+
+def party_default_fields(row):
+    """The five ``default_*`` keys the chart-of-accounts page reads.
+
+    One shape for both the ledger list and the set-default endpoint, so
+    a row and a cleared row describe themselves the same way. All five
+    are null when the party has no default.
+    """
+    if row is None:
+        return {
+            "default_ledger_id": None,
+            "default_ledger_name": None,
+            "default_item_id": None,
+            "default_item_name": None,
+            "default_source": None,
+        }
+    return {
+        "default_ledger_id": str(row.ledger_id) if row.ledger_id else None,
+        "default_ledger_name": row.ledger.name if row.ledger_id else None,
+        "default_item_id": str(row.stock_item_id) if row.stock_item_id else None,
+        "default_item_name": row.stock_item.name if row.stock_item_id else None,
+        "default_source": row.source,
+    }

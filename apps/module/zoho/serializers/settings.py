@@ -147,6 +147,25 @@ class ZohoCustomerSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at"]
 
 
+def zoho_party_default_fields(row):
+    """The three ``default_*`` keys the contacts screen reads.
+
+    One shape for both the contact list and the set-default endpoint, so
+    a row and a cleared row describe themselves the same way.
+    """
+    if row is None or not row.account_id:
+        return {
+            "default_account_id": None,
+            "default_account_name": None,
+            "default_source": None,
+        }
+    return {
+        "default_account_id": str(row.account_id),
+        "default_account_name": row.account.accountName,
+        "default_source": row.source,
+    }
+
+
 class ZohoChartOfAccountSerializer(serializers.ModelSerializer):
     organization = OrgField(required=True)
 

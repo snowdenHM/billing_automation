@@ -5,6 +5,7 @@ Zoho data sync views – vendors, chart of accounts, taxes, TDS/TCS.
 import logging
 from decimal import Decimal, InvalidOperation
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
@@ -16,8 +17,8 @@ from apps.common.permissions import HasOrgPermission, requires
 
 from apps.common.pagination import DefaultPagination
 from ..models import (
-    ZohoVendor, ZohoCustomer, ZohoChartOfAccount, ZohoTaxes, ZohoTdsTcs,
-    ZohoVendorCredit,
+    ZohoVendor, ZohoCustomer, ZohoChartOfAccount, ZohoPartyAccountDefault,
+    ZohoTaxes, ZohoTdsTcs, ZohoVendorCredit,
 )
 from ..serializers.settings import (
     ZohoVendorSerializer,
@@ -26,6 +27,7 @@ from ..serializers.settings import (
     ZohoChartOfAccountSerializer,
     ZohoTaxesSerializer,
     ZohoTdsTcsSerializer,
+    zoho_party_default_fields,
 )
 from .helpers import (
     ZohoApiError, fetch_all_zoho_pages, get_organization_from_request,
@@ -132,6 +134,80 @@ def _sync_error_response(exc, what):
 
 
 # ---------------------------------------------------------------------------
+# Party-level default line account
+# ---------------------------------------------------------------------------
+#
+# The contacts screens show, and set, the account a party's documents are
+# coded to. Learning fills the same row at verify time; see
+# ``apps/common/services/party_defaults.py``.
+
+
+def _wants_defaults(request):
+    """``?with_defaults=1`` — opt-in, like the Tally ledger list.
+
+    Off by default because the Zoho connector reads these endpoints for
+    the master fields alone and must keep seeing exactly today's rows.
+    """
+    return str(request.query_params.get("with_defaults", "")).lower() in {
+        "1", "true", "yes",
+    }
+
+
+def _defaults_by_party(organization, party_field):
+    """One query for the whole page, not one per row."""
+    rows = (
+        ZohoPartyAccountDefault.objects
+        .filter(organization=organization, **{f"{party_field}__isnull": False})
+        .select_related("account")
+    )
+    return {getattr(row, f"{party_field}_id"): row for row in rows}
+
+
+def _with_default_fields(rows, serialized, organization, party_field):
+    """Merge the three ``default_*`` keys into serialized contact rows."""
+    by_party = _defaults_by_party(organization, party_field)
+    return [
+        {**data, **zoho_party_default_fields(by_party.get(row.id))}
+        for row, data in zip(rows, serialized)
+    ]
+
+
+def _set_party_default(request, organization, party, party_field):
+    """PUT body ``{"account_id": "<uuid>|null"}``. Null deletes the row."""
+    data = request.data if isinstance(request.data, dict) else {}
+    account_id = data.get("account_id")
+
+    if not account_id:
+        ZohoPartyAccountDefault.objects.filter(
+            organization=organization, **{party_field: party},
+        ).delete()
+        return Response(zoho_party_default_fields(None))
+
+    try:
+        account = ZohoChartOfAccount.objects.filter(
+            organization=organization, id=account_id,
+        ).first()
+    except (ValueError, DjangoValidationError):
+        # A junk id is a bad request, not a 500.
+        account = None
+    if account is None:
+        return Response(
+            {"detail": "account_id is not an account in this organization."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    row, _ = ZohoPartyAccountDefault.objects.update_or_create(
+        organization=organization, **{party_field: party},
+        defaults={
+            "account": account,
+            "source": ZohoPartyAccountDefault.Source.MANUAL,
+        },
+    )
+    row.account = account
+    return Response(zoho_party_default_fields(row))
+
+
+# ---------------------------------------------------------------------------
 # Vendors
 # ---------------------------------------------------------------------------
 
@@ -147,12 +223,20 @@ def vendors_list_view(request, org_id):
         return Response({"detail": "Organization not found"}, status=status.HTTP_404_NOT_FOUND)
 
     vendors = ZohoVendor.objects.filter(organization=organization).order_by("companyName")
+    with_defaults = _wants_defaults(request)
     paginator = DefaultPagination()
     paginated = paginator.paginate_queryset(vendors, request)
     if paginated is not None:
-        return paginator.get_paginated_response(ZohoVendorSerializer(paginated, many=True).data)
+        data = ZohoVendorSerializer(paginated, many=True).data
+        if with_defaults:
+            data = _with_default_fields(paginated, data, organization, "vendor")
+        return paginator.get_paginated_response(data)
 
-    return Response({"count": vendors.count(), "next": None, "previous": None, "results": ZohoVendorSerializer(vendors, many=True).data})
+    rows = list(vendors)
+    data = ZohoVendorSerializer(rows, many=True).data
+    if with_defaults:
+        data = _with_default_fields(rows, data, organization, "vendor")
+    return Response({"count": vendors.count(), "next": None, "previous": None, "results": data})
 
 
 @extend_schema(responses={"200": {"detail": "Vendors synced successfully"}}, tags=["Zoho Ops"], methods=["POST"])
@@ -209,6 +293,38 @@ def vendors_sync_view(request, org_id):
     except Exception as e:
         logger.error(f"Vendors sync failed: {str(e)}")
         return _sync_error_response(e, "vendors")
+
+
+# The PUT takes a user bearer token with the masters permission, never
+# the org API key: a party's default account is the operator's own
+# decision about how future bills get coded, and a leaked connector key
+# must not be able to rewrite it.
+@extend_schema(
+    request={
+        "application/json": {
+            "type": "object",
+            "properties": {
+                "account_id": {"type": "string", "format": "uuid", "nullable": True},
+            },
+        },
+    },
+    tags=["Zoho Ops"], methods=["PUT"],
+)
+@requires(roles.MANAGE_MASTERS)
+@api_view(["PUT"])
+@permission_classes([IsAuthenticated, HasOrgPermission])
+def vendor_default_view(request, org_id, vendor_id):
+    """Set, change or clear a vendor's default line account."""
+    organization = get_organization_from_request(request, org_id=org_id)
+    if not organization:
+        return Response({"detail": "Organization not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    vendor = ZohoVendor.objects.filter(organization=organization, id=vendor_id).first()
+    if vendor is None:
+        return Response({"detail": "Vendor not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    return _set_party_default(request, organization, vendor, "vendor")
+
 
 
 # ---------------------------------------------------------------------------
@@ -313,12 +429,20 @@ def customers_list_view(request, org_id):
         return Response({"detail": "Organization not found"}, status=status.HTTP_404_NOT_FOUND)
 
     customers = ZohoCustomer.objects.filter(organization=organization).order_by("companyName")
+    with_defaults = _wants_defaults(request)
     paginator = DefaultPagination()
     paginated = paginator.paginate_queryset(customers, request)
     if paginated is not None:
-        return paginator.get_paginated_response(ZohoCustomerSerializer(paginated, many=True).data)
+        data = ZohoCustomerSerializer(paginated, many=True).data
+        if with_defaults:
+            data = _with_default_fields(paginated, data, organization, "customer")
+        return paginator.get_paginated_response(data)
 
-    return Response({"count": customers.count(), "next": None, "previous": None, "results": ZohoCustomerSerializer(customers, many=True).data})
+    rows = list(customers)
+    data = ZohoCustomerSerializer(rows, many=True).data
+    if with_defaults:
+        data = _with_default_fields(rows, data, organization, "customer")
+    return Response({"count": customers.count(), "next": None, "previous": None, "results": data})
 
 
 @extend_schema(responses={"200": {"detail": "Customers synced successfully"}}, tags=["Zoho Ops"], methods=["POST"])
@@ -376,6 +500,34 @@ def customers_sync_view(request, org_id):
     except Exception as e:
         logger.error(f"Customers sync failed: {str(e)}")
         return _sync_error_response(e, "customers")
+
+
+@extend_schema(
+    request={
+        "application/json": {
+            "type": "object",
+            "properties": {
+                "account_id": {"type": "string", "format": "uuid", "nullable": True},
+            },
+        },
+    },
+    tags=["Zoho Ops"], methods=["PUT"],
+)
+@requires(roles.MANAGE_MASTERS)
+@api_view(["PUT"])
+@permission_classes([IsAuthenticated, HasOrgPermission])
+def customer_default_view(request, org_id, customer_id):
+    """Set, change or clear a customer's default line account."""
+    organization = get_organization_from_request(request, org_id=org_id)
+    if not organization:
+        return Response({"detail": "Organization not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    customer = ZohoCustomer.objects.filter(organization=organization, id=customer_id).first()
+    if customer is None:
+        return Response({"detail": "Customer not found"}, status=status.HTTP_404_NOT_FOUND)
+
+    return _set_party_default(request, organization, customer, "customer")
+
 
 
 # ---------------------------------------------------------------------------

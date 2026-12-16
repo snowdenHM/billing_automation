@@ -66,6 +66,11 @@ from apps.common.utils import (
     safe_get_nested, parse_bill_date, normalize_company_name,
     normalize_product_gst
 )
+from apps.common.services.party_defaults import (
+    recall_party_default,
+    remember_party_ledger_only,
+    resolve_line_defaults,
+)
 from apps.common.converters import safe_decimal, to_decimal, to_int, safe_float_convert
 from apps.common.services.forex import convert_sync_payload_to_inr
 from apps.common.services.duplicate_detection import check_duplicate_bill, update_bill_duplicate_metadata
@@ -448,6 +453,17 @@ def process_receipt_analysis_data(bill, json_data, organization):
 
             logger.info(f"✅ Created TallyReceiptAnalyzedBill with ID: {analyzed_bill.id} (with automatic customer/tax selections)")
 
+            # What this party's receipts post to, if a verified voucher
+            # has taught us. The party is ``customer`` — the Bank/Cash
+            # ledger lives on ``receipt_mode`` and is never what a
+            # default is keyed on. Analysis leaves ``customer`` blank
+            # today (the operator picks it), so this recalls nothing
+            # until it does not; wired here so the paths cannot drift.
+            _party_default = recall_party_default(
+                organization=organization,
+                party=getattr(analyzed_bill, 'customer', None),
+            )
+
             # Create analyzed products (receipt items) with auto-assigned COA ledger
             product_instances = []
             receipts = extract_receipt_line_items(relevant_data)
@@ -462,11 +478,17 @@ def process_receipt_analysis_data(bill, json_data, organization):
                         # Find specific COA ledger for this receipt category
                         receipt_category = str(receipt.get('category', 'General Receipts'))
                         item_coa_ledger = find_or_create_receipt_chart_of_accounts_ledger(receipt_category, organization)
-                        
+
+                        _coa, _ = resolve_line_defaults(
+                            mapped=None,
+                            party_default=_party_default,
+                            rate_based_ledger=item_coa_ledger or receipt_coa_ledger,
+                        )
+
                         product = TallyReceiptAnalyzedProduct(
                             receipt_bill=analyzed_bill,
                             item_details=str(receipt.get('description', '')),
-                            chart_of_accounts=item_coa_ledger or receipt_coa_ledger,  # Use specific or fallback COA ledger
+                            chart_of_accounts=_coa,  # Party default, else specific or fallback COA ledger
                             amount=_to_decimal(receipt.get('amount', 0)),
                             debit_or_credit=TallyReceiptAnalyzedProduct.DebitCredit.CREDIT,
                             organization=organization
@@ -959,6 +981,18 @@ def process_existing_receipt_analysis_data(bill, existing_data, organization):
             # Save without calling clean() to skip validation
             analyzed_bill.save(skip_validation=True)
 
+            # Same recall as the fresh path, same precedence — otherwise
+            # a re-analysis of the same document lands on a different
+            # ledger from the first analysis.
+            _party_default = recall_party_default(
+                organization=organization, party=customer,
+            )
+            _coa, _ = resolve_line_defaults(
+                mapped=None,
+                party_default=_party_default,
+                rate_based_ledger=receipt_coa_ledger,
+            )
+
             # Create analyzed products (receipt items) with auto-assigned COA ledger
             created_products = []
             receipts = extract_receipt_line_items(existing_data)
@@ -976,7 +1010,7 @@ def process_existing_receipt_analysis_data(bill, existing_data, organization):
                         product = TallyReceiptAnalyzedProduct(
                             receipt_bill=analyzed_bill,
                             item_details=str(receipt.get('description', '')),
-                            chart_of_accounts=receipt_coa_ledger,
+                            chart_of_accounts=_coa,
                             amount=amount,
                             debit_or_credit=TallyReceiptAnalyzedProduct.DebitCredit.CREDIT,
                             organization=organization
@@ -1212,10 +1246,10 @@ def update_analyzed_receipt_bill_data(analyzed_bill, analyzed_data, organization
         raise ValueError(f"Invalid analyzed_bill type: {type(analyzed_bill)}")
 
     with transaction.atomic():
-        # Receipt voucher: user explicitly picks the Bank/Cash ledger
-        # from a dropdown, so ``customer_id`` is authoritative. Fall back
-        # to name-based lookup only if the frontend sends a name
-        # instead (legacy shape).
+        # The party the money arrives from — picked from a dropdown, so
+        # ``customer_id`` is authoritative. Not the Bank/Cash ledger: that is
+        # ``receipt_mode`` below (Correction 26). Fall back to name-based
+        # lookup only if the frontend sends a name instead (legacy shape).
         customer_id = analyzed_data.get('customer_id') or analyzed_data.get('customer')
         if customer_id:
             try:
@@ -1739,6 +1773,30 @@ def update_analyzed_receipt_products(analyzed_bill, receipt_items, organization)
         f"{len(receipt_items or []) - len(updated_product_ids)} created, "
         f"{deletion_count} deleted (consolidate mode: {getattr(analyzed_bill, 'consolidate', False)})"
     )
+
+    _learn_party_default(analyzed_bill, organization)
+
+
+def _learn_party_default(analyzed_bill, organization):
+    """Remember which ledger this party's receipts post to.
+
+    Keyed on ``customer``, the party the money came from — never
+    ``receipt_mode``, which is the Bank/Cash ledger and would pollute
+    every receipt banked there. Only an unambiguous voucher teaches, and
+    only the ledger half: a receipt has no inventory, so a stock item a
+    sale taught for the same party is left alone. See
+    ``apps/common/services/party_defaults.py``.
+    """
+    try:
+        customer = getattr(analyzed_bill, "customer", None)
+        if customer is None:
+            return
+        remember_party_ledger_only(
+            organization=organization, party=customer,
+            products=list(analyzed_bill.products.all()),
+        )
+    except Exception as exc:
+        logger.warning("Party-default learning skipped (%s)", exc)
 
 
 def get_structured_receipt_bill_data(analyzed_bill, organization):

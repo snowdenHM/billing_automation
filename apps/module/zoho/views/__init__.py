@@ -25,6 +25,8 @@ from .credentials import (
 from .sync import (
     vendors_list_view,
     vendors_sync_view,
+    vendor_default_view,
+    customer_default_view,
     chart_of_accounts_list_view,
     chart_of_accounts_sync_view,
     taxes_list_view,
@@ -124,6 +126,8 @@ __all__ = [
     # Sync
     "vendors_list_view",
     "vendors_sync_view",
+    "vendor_default_view",
+    "customer_default_view",
     "chart_of_accounts_list_view",
     "chart_of_accounts_sync_view",
     "taxes_list_view",

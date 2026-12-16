@@ -15,6 +15,10 @@ from decimal import Decimal, InvalidOperation
 from django.db import transaction
 from django.db.models.functions import Lower
 
+from apps.common.services.party_defaults import (
+    recall_zoho_party_account, resolve_line_defaults,
+)
+
 from ..models import ZohoVendor
 from .helpers import (
     find_zoho_customer_ledger_enhanced,
@@ -228,6 +232,12 @@ def create_zoho_objects_from_analysis(
     )
     bill_date, due_date = parse_analysis_dates(relevant_data)
 
+    # What this party's documents are coded to, if a verified one has
+    # taught us. One row for the whole document.
+    party_default = recall_zoho_party_account(
+        organization=organization, party=party,
+    )
+
     try:
         zoho_bill, created = bill_model.objects.get_or_create(
             selectBill=bill,
@@ -288,6 +298,11 @@ def create_zoho_objects_from_analysis(
 
                     chart_of_accounts = find_appropriate_zoho_coa_ledger(
                         organization, item_description, ledger_type=ledger_type,
+                    )
+                    chart_of_accounts, _ = resolve_line_defaults(
+                        mapped=None,
+                        party_default=party_default,
+                        rate_based_ledger=chart_of_accounts,
                     )
 
                     product_kwargs = dict(

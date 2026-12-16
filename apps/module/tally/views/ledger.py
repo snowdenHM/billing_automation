@@ -5,17 +5,25 @@ accounts into BillMunshi.
 """
 import logging
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 from drf_spectacular.utils import extend_schema
 from rest_framework import viewsets, status
 from rest_framework.response import Response
 
-from apps.common.permissions import OrganizationAPIKeyOrBearerToken
+from rest_framework.permissions import IsAuthenticated
+
+from apps.common import roles
+from apps.common.permissions import (
+    HasOrgPermission, OrganizationAPIKeyOrBearerToken,
+)
 from apps.common.utils import get_organization_from_request
 
 from ..ledger_usage import expense_parent_names, ledger_voucher_counts
-from ..models import Ledger, ParentLedger
-from ..serializers import LedgerSerializer, LedgerBulkCreateSerializer
+from ..models import Ledger, ParentLedger, PartyLedgerDefault, StockItem
+from ..serializers import (
+    LedgerSerializer, LedgerBulkCreateSerializer, party_default_fields,
+)
 from .helpers import clean_decimal_value
 
 logger = logging.getLogger(__name__)
@@ -40,6 +48,19 @@ class LedgerViewSet(viewsets.GenericViewSet):
             return Ledger.objects.filter(organization=organization).select_related("parent")
         # Never fall back to Ledger.objects.all().
         return Ledger.objects.none()
+
+    def get_permissions(self):
+        # The list and bulk-create take the org API key because the Tally
+        # connector needs them: they are the chart of accounts moving
+        # between the two systems. A party's default ledger is not that —
+        # it is the operator's own preference about how their bills get
+        # coded, and the connector has no reason to write it. Sharing the
+        # key's permission would mean a leaked connector key could change
+        # how every future bill is posted.
+        if self.action == "set_default":
+            self.required_permission = roles.MANAGE_MASTERS
+            return [IsAuthenticated(), HasOrgPermission()]
+        return super().get_permissions()
 
     def _get_organization(self):
         return get_organization_from_request(self.request, self.kwargs.get("org_id"))
@@ -75,6 +96,25 @@ class LedgerViewSet(viewsets.GenericViewSet):
                 voucher_counts = ledger_voucher_counts(organization)
                 expense_parents = expense_parent_names(organization)
 
+        # ``?with_defaults=1`` carries each party's default line ledger
+        # and stock item — the suppliers screen's two dropdowns. Opt-in
+        # on the same reasoning as with_usage: the Tally connector polls
+        # this endpoint and reads only the master fields.
+        with_defaults = str(request.query_params.get("with_defaults", "")).lower() in {
+            "1", "true", "yes",
+        }
+        defaults_by_party = {}
+        if with_defaults:
+            organization = self._get_organization()
+            if organization:
+                # One query for the whole page, not one per row.
+                defaults_by_party = {
+                    row.party_id: row
+                    for row in PartyLedgerDefault.objects
+                    .filter(organization=organization)
+                    .select_related("ledger", "stock_item")
+                }
+
         grouped_ledgers = {}
         for ledger in queryset:
             parent_name = ledger.parent.parent if ledger.parent else "Uncategorized"
@@ -104,6 +144,11 @@ class LedgerViewSet(viewsets.GenericViewSet):
                         if with_usage
                         else {}
                     ),
+                    **(
+                        party_default_fields(defaults_by_party.get(ledger.id))
+                        if with_defaults
+                        else {}
+                    ),
                 }
             )
             grouped_ledgers[parent_name]["ledger_count"] += 1
@@ -125,6 +170,94 @@ class LedgerViewSet(viewsets.GenericViewSet):
                 "grouped_ledgers": grouped_ledgers,
             }
         )
+
+    @extend_schema(
+        summary="Set a party's default line ledger / stock item",
+        description=(
+            "Sets, changes or clears the default the suppliers screen "
+            "shows for this party. Always recorded as a manual default, "
+            "which learning never overwrites. Either key may be omitted "
+            "to leave that half alone; null clears it. Clearing both "
+            "deletes the row."
+        ),
+        request={
+            "application/json": {
+                "type": "object",
+                "properties": {
+                    "ledger_id": {"type": "string", "format": "uuid", "nullable": True},
+                    "stock_item_id": {"type": "string", "format": "uuid", "nullable": True},
+                },
+            },
+        },
+    )
+    def set_default(self, request, *args, **kwargs):
+        organization = self._get_organization()
+        if not organization:
+            return Response(
+                {"error": "Could not determine organization for this request."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        party = Ledger.objects.filter(
+            organization=organization, id=kwargs.get("party_ledger_id"),
+        ).first()
+        if party is None:
+            return Response(
+                {"error": "Ledger not found in this organization."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        data = request.data if isinstance(request.data, dict) else {}
+        existing = PartyLedgerDefault.objects.filter(
+            organization=organization, party=party,
+        ).select_related("ledger", "stock_item").first()
+
+        ledger = existing.ledger if existing else None
+        stock_item = existing.stock_item if existing else None
+
+        def _in_org(model, value):
+            # A junk id is a bad request, not a 500.
+            try:
+                return model.objects.filter(
+                    organization=organization, id=value,
+                ).first()
+            except (ValueError, DjangoValidationError):
+                return None
+
+        if "ledger_id" in data:
+            ledger = None
+            if data["ledger_id"]:
+                ledger = _in_org(Ledger, data["ledger_id"])
+                if ledger is None:
+                    return Response(
+                        {"error": "ledger_id is not a ledger in this organization."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+        if "stock_item_id" in data:
+            stock_item = None
+            if data["stock_item_id"]:
+                stock_item = _in_org(StockItem, data["stock_item_id"])
+                if stock_item is None:
+                    return Response(
+                        {"error": "stock_item_id is not an item in this organization."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+
+        if ledger is None and stock_item is None:
+            if existing:
+                existing.delete()
+            return Response(party_default_fields(None))
+
+        row, _ = PartyLedgerDefault.objects.update_or_create(
+            organization=organization, party=party,
+            defaults={
+                "ledger": ledger,
+                "stock_item": stock_item,
+                "source": PartyLedgerDefault.Source.MANUAL,
+            },
+        )
+        return Response(party_default_fields(row))
 
     @extend_schema(
         summary="Bulk Create Ledgers from Tally",

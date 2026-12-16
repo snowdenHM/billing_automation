@@ -33,6 +33,8 @@ from .views import (
     # Sync
     vendors_list_view,
     vendors_sync_view,
+    vendor_default_view,
+    customer_default_view,
     chart_of_accounts_list_view,
     chart_of_accounts_sync_view,
     taxes_list_view,
@@ -119,6 +121,13 @@ urlpatterns = [
         path('vendors/sync/', vendors_sync_view, name='vendors_sync'),
         path('customers/', customers_list_view, name='customers_list'),
         path('customers/sync/', customers_sync_view, name='customers_sync'),
+
+        # Party-level default line account. The frontend sends the
+        # contact's internal uuid (``row.id``), not its Zoho contactId.
+        path('vendors/<uuid:vendor_id>/default/', vendor_default_view,
+             name='vendor_default'),
+        path('customers/<uuid:customer_id>/default/', customer_default_view,
+             name='customer_default'),
         path('vendor-credits/', vendor_credits_list_view, name='vendor_credits_list'),
         path('vendor-credits/sync/', vendor_credits_sync_view, name='vendor_credits_sync'),
         path('chart-of-accounts/', chart_of_accounts_list_view, name='chart_of_accounts_list'),

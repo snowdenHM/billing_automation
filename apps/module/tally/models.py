@@ -1958,10 +1958,11 @@ class TallyPaymentAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
         TallyPaymentBill, on_delete=models.CASCADE, blank=True, null=True,
         related_name="analysed_headers",
     )
-    # For a Payment Voucher the "vendor" slot holds the *Bank / Cash*
-    # ledger the user picks. Blank by default (see product spec) — the
-    # operator must choose it themselves. Kept as an FK to Ledger so we
-    # reuse all the existing ledger widgets on the frontend.
+    # The party the payment is made *to* — a plain vendor ledger picker,
+    # used for identification only (see Client Correction 26 below, which
+    # moved the Bank/Cash ledger to ``payment_mode``). Blank by default
+    # (see product spec) — the operator must choose it themselves. Kept
+    # as an FK to Ledger so we reuse the existing ledger widgets.
     vendor = models.ForeignKey(
         Ledger, on_delete=models.CASCADE, blank=True, null=True,
         related_name="vendor_tally_payment_analysed_bills",
@@ -3053,10 +3054,12 @@ class TallyReceiptAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
         TallyReceiptBill, on_delete=models.CASCADE, blank=True, null=True,
         related_name="analysed_headers",
     )
-    # For a Receipt Voucher the "customer" slot holds the *Bank / Cash*
-    # ledger the user picks. Blank by default (see product spec) — the
-    # operator must choose it themselves. Kept as an FK to Ledger so we
-    # reuse all the existing ledger widgets on the frontend.
+    # The party the money arrives *from* — a plain customer ledger
+    # picker, used for identification only (see Client Correction 26
+    # below, which moved the Bank/Cash ledger to ``receipt_mode``). Blank
+    # by default (see product spec) — the operator must choose it
+    # themselves. Kept as an FK to Ledger so we reuse the existing
+    # ledger widgets.
     customer = models.ForeignKey(
         Ledger, on_delete=models.CASCADE, blank=True, null=True,
         related_name="customer_tally_receipt_analysed_bills",
@@ -3408,3 +3411,93 @@ class ItemDescriptionMapping(BaseOrgModel):
     def __str__(self):
         target = self.stock_item or self.ledger
         return f"{self.description_sample or self.description_key} -> {target}"
+
+
+class PartyLedgerDefault(BaseOrgModel):
+    """The line ledger and stock item a party's bills usually post to.
+
+    ``ItemDescriptionMapping`` above answers "what does *this wording*
+    mean", which is the right question for inventory but the wrong one
+    for the expense account: a supplier who bills twenty different
+    descriptions still posts all twenty to the same purchase ledger, and
+    a mapping per wording learns that answer twenty times over and
+    still misses the twenty-first. The answer most bills need is "what
+    does *this party* post to", and that is this table.
+
+    The two sit side by side on purpose, and the description-level
+    mapping wins where it exists: it is the more specific statement
+    about the same line. This one is the fallback for wording nobody has
+    taught yet, which on a new bill is most of it.
+
+    Filled either way round — the operator sets it on the suppliers
+    screen (``manual``), or verifying a bill teaches it (``learned``) —
+    and a hand-set default is never overwritten by learning. Learning is
+    deliberately timid: it only takes the answer from a bill that gave
+    one answer, a single line or several lines that all got the same
+    ledger. An ambiguous bill teaches nothing, because auto-filling the
+    wrong ledger is worse than auto-filling none; nobody re-reads a
+    field that already looks filled.
+
+    Not a column on ``Ledger``. ``Ledger`` mirrors Tally's masters and is
+    rewritten by the master-sync ingest; what a person decided about a
+    party is not a master field and does not belong in something an
+    import owns.
+    """
+
+    class Source(models.TextChoices):
+        LEARNED = "learned", "Learned from a verified bill"
+        MANUAL = "manual", "Set by hand"
+
+    party = models.ForeignKey(
+        Ledger, on_delete=models.CASCADE,
+        related_name="party_ledger_default",
+        help_text="The vendor or customer this default belongs to.",
+    )
+    ledger = models.ForeignKey(
+        Ledger, on_delete=models.SET_NULL,
+        related_name="party_ledger_defaults_as_line_ledger",
+        null=True, blank=True,
+        help_text=(
+            "The default line ledger for this party's bills — the "
+            "purchase/sales account, never a party or tax ledger."
+        ),
+    )
+    stock_item = models.ForeignKey(
+        "tally.StockItem", on_delete=models.CASCADE,
+        related_name="party_ledger_defaults",
+        null=True, blank=True,
+        help_text="The default stock item for this party's lines.",
+    )
+    source = models.CharField(
+        max_length=10, choices=Source.choices, default=Source.LEARNED,
+        help_text="Whether a person set this or a verified bill taught it.",
+    )
+    hit_count = models.PositiveIntegerField(default=1)
+    last_used_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "tally_party_ledger_default"
+        verbose_name = "Party ledger default"
+        verbose_name_plural = "Party ledger defaults"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "party"],
+                name="uniq_party_ledger_default_per_party",
+            ),
+            # A row that remembers neither is a row that teaches nothing.
+            models.CheckConstraint(
+                check=(
+                    models.Q(ledger__isnull=False)
+                    | models.Q(stock_item__isnull=False)
+                ),
+                name="party_default_remembers_something",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["organization", "party"]),
+        ]
+
+    def __str__(self):
+        target = self.ledger or self.stock_item
+        return f"{self.party} -> {target} ({self.source})"

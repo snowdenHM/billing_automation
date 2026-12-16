@@ -1716,3 +1716,85 @@ class PaymentZohoBill(_BaseZohoAnalysedPayment):
 
     def __str__(self):
         return self.bill_no or (self.selectBill.billmunshiName if self.selectBill else f"PaymentZohoBill:{self.id}")
+
+
+# ================================
+#   Party-level default account
+# ================================
+
+class ZohoPartyAccountDefault(BaseTeamModel):
+    """The chart-of-accounts line account a party's documents post to.
+
+    The Zoho half of the Tally ``PartyLedgerDefault``. A supplier sends
+    twenty different descriptions and codes all twenty to one account,
+    so a per-wording memory learns the same answer twenty times and
+    still has nothing for the twenty-first; the party-level answer
+    covers the whole document from the first one.
+
+    Only the account half exists here. Zoho line items carry
+    ``item_name`` as free text — there is no item master to point at —
+    so there is no inventory half to remember.
+
+    The party is a vendor or a customer, never both. Zoho keeps the two
+    in separate tables because a customer id is only valid on
+    ``invoices`` and a vendor id only on ``bills``, so a single FK with
+    a type column would let one side's id reach the other's endpoint.
+    """
+
+    class Source(models.TextChoices):
+        LEARNED = "learned", "Learned from a verified bill"
+        MANUAL = "manual", "Set by hand"
+
+    vendor = models.ForeignKey(
+        "ZohoVendor", on_delete=models.CASCADE,
+        related_name="party_account_default",
+        null=True, blank=True,
+    )
+    customer = models.ForeignKey(
+        "ZohoCustomer", on_delete=models.CASCADE,
+        related_name="party_account_default",
+        null=True, blank=True,
+    )
+    account = models.ForeignKey(
+        "ZohoChartOfAccount", on_delete=models.SET_NULL,
+        related_name="party_account_defaults",
+        null=True,
+        help_text="The default line account for this party's documents.",
+    )
+    source = models.CharField(
+        max_length=10, choices=Source.choices, default=Source.LEARNED,
+        help_text="Whether a person set this or a verified bill taught it.",
+    )
+    hit_count = models.PositiveIntegerField(default=1)
+    last_used_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Zoho party account default"
+        verbose_name_plural = "Zoho party account defaults"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "vendor"],
+                name="uniq_zoho_party_default_per_vendor",
+            ),
+            models.UniqueConstraint(
+                fields=["organization", "customer"],
+                name="uniq_zoho_party_default_per_customer",
+            ),
+            # Exactly one side. A row with both would be reachable from
+            # two parties; a row with neither belongs to nobody.
+            models.CheckConstraint(
+                check=(
+                    Q(vendor__isnull=False, customer__isnull=True)
+                    | Q(vendor__isnull=True, customer__isnull=False)
+                ),
+                name="zoho_party_default_one_party",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=["organization", "vendor"]),
+            models.Index(fields=["organization", "customer"]),
+        ]
+
+    def __str__(self):
+        return f"{self.vendor or self.customer} -> {self.account} ({self.source})"

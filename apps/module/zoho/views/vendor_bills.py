@@ -75,6 +75,10 @@ from ..serializers.vendor_bills import (
     ZohoVendorBillMultipleUploadSerializer,
 )
 from apps.common.services.line_gst import line_rate_from_payload
+from apps.common.services.party_defaults import (
+    recall_zoho_party_account, remember_zoho_party_account,
+    resolve_line_defaults,
+)
 from .helpers import (
     zoho_api_base,
     get_zoho_credentials,
@@ -211,6 +215,26 @@ def create_consolidated_vendor_product(zoho_bill, organization):
 
 # Backward-compatible local name → shared implementation
 _calculate_string_similarity = calculate_string_similarity
+
+
+def _learn_party_default(zoho_bill, organization, party_field):
+    """Remember which account this party's lines are coded to.
+
+    The operator has just verified the document, so the accounts on it
+    are answers a person gave. Only an unambiguous document teaches —
+    see ``apps/common/services/party_defaults.py``. Never raises:
+    failing to learn must not fail the verify the user asked for.
+    """
+    try:
+        party = getattr(zoho_bill, party_field, None)
+        if party is None:
+            return
+        remember_zoho_party_account(
+            organization=organization, party=party,
+            products=list(zoho_bill.products.all()),
+        )
+    except Exception as exc:
+        logger.warning("Zoho party-default learning skipped (%s)", exc)
 
 
 def check_duplicate_bill(bill, organization):
@@ -372,6 +396,12 @@ def create_vendor_zoho_objects_from_analysis(bill, analyzed_data, organization):
         cgst_val = safe_float_convert(relevant_data.get('cgst'), 0.0)
         sgst_val = safe_float_convert(relevant_data.get('sgst'), 0.0)
 
+        # What this vendor's bills are coded to, if a verified one has
+        # taught us. One row for the whole bill.
+        party_default = recall_zoho_party_account(
+            organization=organization, party=vendor,
+        )
+
         _hsn_summary = relevant_data.get('hsn_summary') or []
         for idx, item in enumerate(items):
             try:
@@ -403,6 +433,12 @@ def create_vendor_zoho_objects_from_analysis(bill, analyzed_data, organization):
                         "Could not auto-assign Chart of Accounts for line %d: %s",
                         idx + 1, e,
                     )
+
+                chart_of_accounts, _ = resolve_line_defaults(
+                    mapped=None,
+                    party_default=party_default,
+                    rate_based_ledger=chart_of_accounts,
+                )
 
                 # ✅ AUTO-ASSIGN TAX from THIS LINE's own rate.
                 # Previously this was handed the bill-level totals, so
@@ -1391,6 +1427,8 @@ def vendor_bill_verify_view(request, org_id, bill_id):
                             zohoBill=updated_bill
                         ).delete()
                         logger.debug(f"vendor_bill_verify_view - Deleted {deleted[0]} product records")
+
+                    _learn_party_default(updated_bill, organization, 'vendor')
 
                     logger.debug(f"vendor_bill_verify_view - Product operations summary:")
                     logger.error(f"  - Created: {created_count} products")

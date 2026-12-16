@@ -139,6 +139,13 @@ urlpatterns = [
         # Custom ledger endpoints (only GET and POST)
         path('ledgers/', LedgerViewSet.as_view({'get': 'list', 'post': 'create'}), name='ledger-list'),
 
+        # Party-level default line ledger / stock item (Dext "Category"
+        # and "Product/Service"). Same viewset, so same org scoping and
+        # same permission class as the list above.
+        path('ledgers/<uuid:party_ledger_id>/default/',
+             LedgerViewSet.as_view({'put': 'set_default'}),
+             name='ledger-party-default'),
+
         # Master API for capturing incoming Tally data
         path('masters/', MasterAPIView.as_view(), name='master-api'),
 

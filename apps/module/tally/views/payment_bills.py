@@ -48,6 +48,11 @@ from apps.common.utils import (
     safe_get_nested, parse_bill_date, normalize_company_name,
     normalize_product_gst
 )
+from apps.common.services.party_defaults import (
+    recall_party_default,
+    remember_party_ledger_only,
+    resolve_line_defaults,
+)
 from apps.common.converters import safe_decimal, to_decimal, to_int, safe_float_convert
 from apps.common.services.forex import convert_sync_payload_to_inr
 from apps.common.services.duplicate_detection import check_duplicate_bill, update_bill_duplicate_metadata
@@ -426,6 +431,17 @@ def process_payment_analysis_data(bill, json_data, organization):
 
             logger.info(f"✅ Created TallyPaymentAnalyzedBill with ID: {analyzed_bill.id} (with automatic vendor/tax selections)")
 
+            # What this party's payments post to, if a verified voucher
+            # has taught us. The party is ``vendor`` — the Bank/Cash
+            # ledger lives on ``payment_mode`` and is never what a
+            # default is keyed on. Analysis leaves ``vendor`` blank today
+            # (the operator picks it), so this recalls nothing until it
+            # does not; wired here so the two paths cannot drift.
+            _party_default = recall_party_default(
+                organization=organization,
+                party=getattr(analyzed_bill, 'vendor', None),
+            )
+
             # Create analyzed products (payment items) with auto-assigned COA ledger
             product_instances = []
             payments = extract_payment_line_items(relevant_data)
@@ -440,11 +456,17 @@ def process_payment_analysis_data(bill, json_data, organization):
                         # Find specific COA ledger for this payment category
                         payment_category = str(payment.get('category', 'General Payments'))
                         item_coa_ledger = find_or_create_payment_chart_of_accounts_ledger(payment_category, organization)
-                        
+
+                        _coa, _ = resolve_line_defaults(
+                            mapped=None,
+                            party_default=_party_default,
+                            rate_based_ledger=item_coa_ledger or payment_coa_ledger,
+                        )
+
                         product = TallyPaymentAnalyzedProduct(
                             payment_bill=analyzed_bill,
                             item_details=str(payment.get('description', '')),
-                            chart_of_accounts=item_coa_ledger or payment_coa_ledger,  # Use specific or fallback COA ledger
+                            chart_of_accounts=_coa,  # Party default, else specific or fallback COA ledger
                             amount=_to_decimal(payment.get('amount', 0)),
                             debit_or_credit=TallyPaymentAnalyzedProduct.DebitCredit.DEBIT,
                             organization=organization
@@ -937,6 +959,18 @@ def process_existing_payment_analysis_data(bill, existing_data, organization):
             # Save without calling clean() to skip validation
             analyzed_bill.save(skip_validation=True)
 
+            # Same recall as the fresh path, same precedence — otherwise
+            # a re-analysis of the same document lands on a different
+            # ledger from the first analysis.
+            _party_default = recall_party_default(
+                organization=organization, party=vendor,
+            )
+            _coa, _ = resolve_line_defaults(
+                mapped=None,
+                party_default=_party_default,
+                rate_based_ledger=payment_coa_ledger,
+            )
+
             # Create analyzed products (payment items) with auto-assigned COA ledger
             created_products = []
             payments = extract_payment_line_items(existing_data)
@@ -954,7 +988,7 @@ def process_existing_payment_analysis_data(bill, existing_data, organization):
                         product = TallyPaymentAnalyzedProduct(
                             payment_bill=analyzed_bill,
                             item_details=str(payment.get('description', '')),
-                            chart_of_accounts=payment_coa_ledger,
+                            chart_of_accounts=_coa,
                             amount=amount,
                             debit_or_credit=TallyPaymentAnalyzedProduct.DebitCredit.DEBIT,
                             organization=organization
@@ -1190,10 +1224,10 @@ def update_analyzed_payment_bill_data(analyzed_bill, analyzed_data, organization
         raise ValueError(f"Invalid analyzed_bill type: {type(analyzed_bill)}")
 
     with transaction.atomic():
-        # Payment voucher: user explicitly picks the Bank/Cash ledger
-        # from a dropdown, so ``vendor_id`` is authoritative. Fall back
-        # to name-based lookup only if the frontend sends a name
-        # instead (legacy shape).
+        # The party the payment is made to — picked from a dropdown, so
+        # ``vendor_id`` is authoritative. Not the Bank/Cash ledger: that is
+        # ``payment_mode`` below (Correction 26). Fall back to name-based
+        # lookup only if the frontend sends a name instead (legacy shape).
         vendor_id = analyzed_data.get('vendor_id') or analyzed_data.get('vendor')
         if vendor_id:
             try:
@@ -1756,6 +1790,30 @@ def update_analyzed_payment_products(analyzed_bill, payment_items, organization)
         f"{len(payment_items or []) - len(updated_product_ids)} created, "
         f"{deletion_count} deleted (consolidate mode: {getattr(analyzed_bill, 'consolidate', False)})"
     )
+
+    _learn_party_default(analyzed_bill, organization)
+
+
+def _learn_party_default(analyzed_bill, organization):
+    """Remember which ledger this party's payments post to.
+
+    Keyed on ``vendor``, the party being paid — never ``payment_mode``,
+    which is the Bank/Cash ledger and would pollute every payment made
+    through that bank. Only an unambiguous voucher teaches, and only the
+    ledger half: a payment has no inventory, so a stock item a purchase
+    taught for the same party is left alone. See
+    ``apps/common/services/party_defaults.py``.
+    """
+    try:
+        vendor = getattr(analyzed_bill, "vendor", None)
+        if vendor is None:
+            return
+        remember_party_ledger_only(
+            organization=organization, party=vendor,
+            products=list(analyzed_bill.products.all()),
+        )
+    except Exception as exc:
+        logger.warning("Party-default learning skipped (%s)", exc)
 
 
 def get_structured_payment_bill_data(analyzed_bill, organization):

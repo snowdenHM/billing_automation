@@ -40,6 +40,11 @@ from apps.common.utils import (
     safe_get_nested, parse_bill_date, normalize_company_name,
     normalize_product_gst
 )
+from apps.common.services.party_defaults import (
+    recall_party_default,
+    remember_party_ledger_only,
+    resolve_line_defaults,
+)
 from apps.common.converters import safe_decimal, to_decimal, to_int, safe_float_convert
 from apps.common.services.forex import convert_sync_payload_to_inr
 from apps.common.services.duplicate_detection import check_duplicate_bill, update_bill_duplicate_metadata
@@ -322,6 +327,13 @@ def process_expense_analysis_data(bill, json_data, organization):
 
             logger.info(f"✅ Created TallyExpenseAnalyzedBill with ID: {analyzed_bill.id} (with automatic vendor/tax selections)")
 
+            # What this party's expenses post to, if a verified voucher
+            # has taught us. One row for the whole bill.
+            _party_default = recall_party_default(
+                organization=organization,
+                party=getattr(analyzed_bill, 'vendor', None),
+            )
+
             # Create analyzed products (expense items) with auto-assigned COA ledger
             product_instances = []
             expenses = relevant_data.get('expenses', [])
@@ -331,11 +343,17 @@ def process_expense_analysis_data(bill, json_data, organization):
                         # Find specific COA ledger for this expense category
                         expense_category = str(expense.get('category', 'General Expenses'))
                         item_coa_ledger = find_or_create_expense_chart_of_accounts_ledger(expense_category, organization)
-                        
+
+                        _coa, _ = resolve_line_defaults(
+                            mapped=None,
+                            party_default=_party_default,
+                            rate_based_ledger=item_coa_ledger or expense_coa_ledger,
+                        )
+
                         product = TallyExpenseAnalyzedProduct(
                             expense_bill=analyzed_bill,
                             item_details=str(expense.get('description', '')),
-                            chart_of_accounts=item_coa_ledger or expense_coa_ledger,  # Use specific or fallback COA ledger
+                            chart_of_accounts=_coa,  # Party default, else specific or fallback COA ledger
                             amount=_to_decimal(expense.get('amount', 0)),
                             debit_or_credit=TallyExpenseAnalyzedProduct.DebitCredit.DEBIT,
                             organization=organization
@@ -824,6 +842,18 @@ def process_existing_expense_analysis_data(bill, existing_data, organization):
             # Save without calling clean() to skip validation
             analyzed_bill.save(skip_validation=True)
 
+            # Same recall as the fresh path, same precedence — otherwise
+            # a re-analysis of the same document lands on a different
+            # ledger from the first analysis.
+            _party_default = recall_party_default(
+                organization=organization, party=vendor,
+            )
+            _coa, _ = resolve_line_defaults(
+                mapped=None,
+                party_default=_party_default,
+                rate_based_ledger=expense_coa_ledger,
+            )
+
             # Create analyzed products (expense items) with auto-assigned COA ledger
             created_products = []
             expenses = existing_data.get('expenses', [])
@@ -836,7 +866,7 @@ def process_existing_expense_analysis_data(bill, existing_data, organization):
                         product = TallyExpenseAnalyzedProduct(
                             expense_bill=analyzed_bill,
                             item_details=str(expense.get('description', '')),
-                            chart_of_accounts=expense_coa_ledger,
+                            chart_of_accounts=_coa,
                             amount=amount,
                             debit_or_credit=TallyExpenseAnalyzedProduct.DebitCredit.DEBIT,
                             organization=organization
@@ -1663,6 +1693,28 @@ def update_analyzed_expense_products(analyzed_bill, expense_items, organization)
         f"{len(expense_items or []) - len(updated_product_ids)} created, "
         f"{deletion_count} deleted (consolidate mode: {getattr(analyzed_bill, 'consolidate', False)})"
     )
+
+    _learn_party_default(analyzed_bill, organization)
+
+
+def _learn_party_default(analyzed_bill, organization):
+    """Remember which ledger this party's expenses post to.
+
+    The operator has just verified the voucher, so the ledgers on it are
+    answers a person gave. Only an unambiguous voucher teaches — see
+    ``apps/common/services/party_defaults.py``. Never raises: failing to
+    learn must not fail the verify the user asked for.
+    """
+    try:
+        vendor = getattr(analyzed_bill, "vendor", None)
+        if vendor is None:
+            return
+        remember_party_ledger_only(
+            organization=organization, party=vendor,
+            products=list(analyzed_bill.products.all()),
+        )
+    except Exception as exc:
+        logger.warning("Party-default learning skipped (%s)", exc)
 
 
 def get_structured_expense_bill_data(analyzed_bill, organization):
