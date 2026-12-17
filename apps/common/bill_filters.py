@@ -11,11 +11,65 @@ import uuid
 from django.db.models import Q
 
 
+# Resolved header lookups, keyed by bill model. Populated lazily because
+# resolving walks the model meta, and the list endpoints are hot.
+_HEADER_LOOKUP_CACHE = {}
+
+# The analysed party carries its name under a different field on each
+# side: Tally parties are Ledger rows, Zoho parties are contacts.
+_PARTY_NAME_FIELDS = ("name", "companyName")
+
+
+def header_search_lookups(model):
+    """Search lookups for the party name and document number columns.
+
+    Both live on the analysed header rather than the bill, under a
+    relation named differently in each module — ``analysed_headers`` on
+    Tally, ``<type>zohobill`` on Zoho — and the party itself is ``vendor``
+    on the purchase side and ``customer`` on the sales side. The relation
+    is found by the shape of the model it points at instead of being
+    enumerated per voucher type, so a new voucher type is searchable
+    without touching this file.
+
+    Returns:
+        A list of ``__icontains`` lookup strings, empty when the model has
+        no analysed header.
+    """
+    if model in _HEADER_LOOKUP_CACHE:
+        return _HEADER_LOOKUP_CACHE[model]
+
+    lookups = []
+    for relation, field in model._meta.fields_map.items():
+        header = field.related_model
+        header_fields = {f.name for f in header._meta.get_fields()}
+        if "bill_no" not in header_fields:
+            continue
+        party = next(
+            (p for p in ("vendor", "customer") if p in header_fields), None
+        )
+        if party is None:
+            continue
+
+        lookups.append(f"{relation}__bill_no__icontains")
+        party_fields = {
+            f.name for f in header._meta.get_field(party).related_model._meta.get_fields()
+        }
+        for name_field in _PARTY_NAME_FIELDS:
+            if name_field in party_fields:
+                lookups.append(f"{relation}__{party}__{name_field}__icontains")
+                break
+        break
+
+    _HEADER_LOOKUP_CACHE[model] = lookups
+    return lookups
+
+
 def apply_bill_search(queryset, term, name_field="bill_munshi_name"):
     """Filter *queryset* by the list page's single search box.
 
     Matches the same fields the UI shows in its columns — document name,
-    status, uploader and any processing error — so a user searching for
+    status, uploader, any processing error, and the party name and
+    invoice number off the analysed header — so a user searching for
     something visible on screen finds it.
 
     Args:
@@ -25,21 +79,27 @@ def apply_bill_search(queryset, term, name_field="bill_munshi_name"):
             ``bill_munshi_name``, Zoho uses ``billmunshiName``.
 
     Returns:
-        The filtered queryset. ``distinct()`` is applied because joining
-        across ``uploaded_by`` can otherwise repeat rows.
+        The filtered queryset. ``distinct()`` is kept as a guard: today a
+        unique constraint holds every bill to one analysed header, so the
+        join cannot repeat a row, but nothing in this function would
+        notice if that constraint were relaxed.
     """
     term = (term or "").strip()
     if not term:
         return queryset
 
-    return queryset.filter(
+    matches = (
         Q(**{f"{name_field}__icontains": term})
         | Q(status__icontains=term)
         | Q(processing_error__icontains=term)
         | Q(uploaded_by__first_name__icontains=term)
         | Q(uploaded_by__last_name__icontains=term)
         | Q(uploaded_by__email__icontains=term)
-    ).distinct()
+    )
+    for lookup in header_search_lookups(queryset.model):
+        matches |= Q(**{lookup: term})
+
+    return queryset.filter(matches).distinct()
 
 
 def resolve_report_ids(request):

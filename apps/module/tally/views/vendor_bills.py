@@ -3102,6 +3102,13 @@ def _sync_data_to_xml(bills_data):
         bill_elem = ET.SubElement(root, 'bill')
         for key, value in bill.items():
             if key == 'ledgers' and isinstance(value, list):
+                # Emit <ledgers> only when there IS a ledger to put in it,
+                # mirroring <items> below. An Item-Invoice bill with no GST
+                # charged leaves this list empty, and Tally refuses a nil
+                # collection outright — it does not merely ignore it the way
+                # it ignores an empty <items>. Client-reported.
+                if not value:
+                    continue
                 ledgers_elem = ET.SubElement(bill_elem, 'ledgers')
                 for entry in value:
                     _emit_ledger_entry(ledgers_elem, entry)
