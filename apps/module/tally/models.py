@@ -52,20 +52,35 @@ class BaseOrgModel(models.Model):
         abstract = True
 
 
-def _pick_round_off_ledger(organization):
+def _pick_round_off_ledger(organization, slot="round_off_ledger"):
     """Return a Ledger to use as the Round Off ledger for the given org.
 
     Strategy:
+      0. The ledger the operator mapped under Additional Adjustments —
+         `TallyConfig.round_off_ledger` (or `..._sales` on a sales-side
+         voucher). This is the saved mapping and it wins.
       1. Use any ledger whose parent is in `TallyConfig.round_off_parents`.
       2. If TallyConfig has none configured, fall back to a ledger whose name
          contains 'round' (case-insensitive) under any Indirect Expenses parent.
       3. Otherwise return None — the caller leaves round_off_taxes blank.
+
+    Step 0 is the fix for "mapping already saved for round off but system
+    didn't pick that": only the parent GROUP was ever read, and the first
+    ledger under it in alphabetical order was taken — on a setup whose
+    Indirect Expenses begin with "Office Rent", every bill was stamped
+    with Office Rent while the mapping said Round Off and was read by
+    nothing. The group scan stays as the fallback for an org that mapped
+    a group but no ledger.
     """
     if organization is None:
         return None
     try:
         config = TallyConfig.objects.filter(organization=organization).first()
         if config:
+            for field in (slot, "round_off_ledger"):
+                mapped = getattr(config, field, None)
+                if mapped is not None and mapped.organization_id == organization.id:
+                    return mapped
             parents = config.round_off_parents.all()
             if parents.exists():
                 ledger = (
@@ -154,7 +169,14 @@ def _journal_round_off(bill, party_amount_field, party_dc_field, save=True):
             bill.round_off_debit_or_credit = side
             if not bill.round_off_taxes_id:
                 org = getattr(bill, "organization", None) if bill.organization_id else None
-                bill.round_off_taxes = _pick_round_off_ledger(org)
+                # A receipt is money coming in, so it reads the sales-side
+                # mapping; an expense or a payment reads the purchase one.
+                slot = (
+                    "round_off_ledger_sales"
+                    if "Receipt" in type(bill).__name__
+                    else "round_off_ledger"
+                )
+                bill.round_off_taxes = _pick_round_off_ledger(org, slot=slot)
         if save:
             bill.save(
                 skip_validation=True,
@@ -2768,7 +2790,7 @@ class TallySalesAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
 
         if self.round_off and self.round_off != _D("0") and not self.round_off_taxes_id:
             org = getattr(self, 'organization', None) if self.organization_id else None
-            self.round_off_taxes = _pick_round_off_ledger(org)
+            self.round_off_taxes = _pick_round_off_ledger(org, slot='round_off_ledger_sales')
 
         if save:
             self.save(skip_validation=True, update_fields=['round_off', 'round_off_taxes'])
