@@ -106,6 +106,8 @@ LOCAL_APPS = [
 INTEGRATION_MODULES = [
     "apps.module.tally",
     "apps.module.zoho",
+    "apps.module.banking",
+    "apps.module.gst2a",
 ]
 
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS + INTEGRATION_MODULES

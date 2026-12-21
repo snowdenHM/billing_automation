@@ -7,6 +7,8 @@ urlpatterns = [
     path("", include("apps.subscriptions.urls")),
     path("zoho/", include("apps.module.zoho.urls")),
     path("tally/", include("apps.module.tally.urls")),
+    path("banking/", include("apps.module.banking.urls")),
+    path("gst2a/", include("apps.module.gst2a.urls")),
     path("", include("apps.dashboard.urls", namespace="dashboard")),
     path("support/", include("apps.support.urls")),
     # The access-grant and support-desk trees sit at the root rather than

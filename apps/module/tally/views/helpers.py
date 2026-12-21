@@ -323,6 +323,37 @@ def _ledger_matching_rate(ledgers, rate):
     return None
 
 
+def _rate_candidates(tax_type, rate):
+    """The rates a ledger's name may carry for this tax, best first.
+
+    A GST line states the rate of the whole tax: an 18% intrastate bill
+    carries 18 on both its CGST and its SGST row, which is the stored
+    convention (see ``TallyExpenseGstLine``). Most Tally charts name the
+    halves instead — "CGST (Input) @ 9%", "SGST (Input) @ 9%" — so a
+    CGST line looking for "18" finds no CGST ledger at all.
+
+    The full rate is tried first, because a chart that does name its
+    CGST ledgers 18% must keep the ledger it gets today. The half comes
+    second. The two sets never collide: the slabs are 5/12/18/28 and
+    their halves 2.5/6/9/14.
+    """
+    rate_value = _rate_decimal(rate)
+    if rate_value is None:
+        return ()
+    if tax_type not in ("cgst", "sgst"):
+        return (rate_value,)
+    return (rate_value, rate_value / 2)
+
+
+def _ledger_matching_any_rate(ledgers, tax_type, rate):
+    """First ledger matching any acceptable spelling of this rate."""
+    for candidate in _rate_candidates(tax_type, rate):
+        match = _ledger_matching_rate(ledgers, candidate)
+        if match:
+            return match
+    return None
+
+
 def find_tally_tax_ledger(organization, igst_val, cgst_val, sgst_val,
                           ledger_type='bill', rate=None, direction=None):
     """
@@ -407,10 +438,19 @@ def find_tally_tax_ledger(organization, igst_val, cgst_val, sgst_val,
                         sided_all = _ledgers_matching_direction(
                             list(tax_ledgers), direction,
                         )
+                        # The tax type outranks the rate. Searching every
+                        # tax ledger for the rate before settling for a
+                        # correctly-typed one put CGST amounts on the
+                        # IGST ledger whenever the chart named no CGST
+                        # ledger at that rate: right figure, wrong GST
+                        # head, and the head is what a return is built
+                        # from. A wrong rate stays inside the right head.
                         match = (
-                            _ledger_matching_rate(sided, rate)
-                            or _ledger_matching_rate(sided_all, rate)
+                            _ledger_matching_any_rate(sided, keyword, rate)
                             or (sided[0] if sided else None)
+                            or _ledger_matching_any_rate(
+                                sided_all, keyword, rate,
+                            )
                             or (sided_all[0] if sided_all else None)
                         )
                     if match:
