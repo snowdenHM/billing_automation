@@ -1,4 +1,4 @@
-"""Read a bank's own Excel/CSV export into rows.
+"""Read a bank's own Excel/CSV/PDF export into rows.
 
 Deliberately dumb about banks. It finds the header row, hands the caller
 the header cells and the data rows, and converts dates and amounts. Which
@@ -15,6 +15,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 from .column_mapper import guess_column_map
+from .pdf_table import PdfTextLayerMissing, read_pdf_rows
 
 logger = logging.getLogger(__name__)
 
@@ -124,20 +125,45 @@ def _read_csv(file_obj):
     return rows
 
 
+def _read_pdf(file_obj):
+    """A PDF's reconstructed grid, in the shape ``_read_xlsx`` returns.
+
+    The whole PDF feature is this one branch: ``pdf_table`` turns glyph
+    coordinates back into rows and everything downstream — header
+    detection, the learned column mapping, the row hash — is the
+    spreadsheet path untouched.
+    """
+    return read_pdf_rows(
+        file_obj,
+        is_header=_looks_like_header,
+        guess_map=guess_column_map,
+        max_rows=HEADER_SCAN_ROWS + MAX_ROWS,
+    )
+
+
 def read_table(file_obj, filename=""):
-    """``(headers, data_rows)`` from an xlsx/xls/csv file object.
+    """``(headers, data_rows)`` from an xlsx/xls/csv/pdf file object.
 
     Raises :class:`StatementParseError` when no header row can be found —
     which is the point at which the operator is offered our own template.
     """
     name = (filename or getattr(file_obj, "name", "") or "").lower()
+    if name.endswith(".pdf"):
+        reader, what = _read_pdf, "a PDF"
+    elif name.endswith(".csv"):
+        reader, what = _read_csv, "a spreadsheet"
+    else:
+        reader, what = _read_xlsx, "a spreadsheet"
+
     try:
-        rows = _read_csv(file_obj) if name.endswith(".csv") else _read_xlsx(file_obj)
+        rows = reader(file_obj)
     except StatementParseError:
         raise
+    except PdfTextLayerMissing as exc:
+        raise StatementParseError(str(exc)) from exc
     except Exception as exc:
         raise StatementParseError(
-            f"Could not open this file as a spreadsheet ({exc})."
+            f"Could not open this file as {what} ({exc})."
         ) from exc
 
     header_index = None

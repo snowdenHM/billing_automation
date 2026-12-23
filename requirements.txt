@@ -43,6 +43,7 @@ packaging
 numpy
 opencv-python-headless
 pdf2image
+pdfplumber
 pillow
 pip
 psycopg2-binary

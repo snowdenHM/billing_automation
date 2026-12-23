@@ -39,6 +39,7 @@ class BankTransactionSerializer(serializers.ModelSerializer):
     bank_ledger_name = serializers.CharField(source="bank_ledger.name", read_only=True)
     ledger_name = serializers.CharField(source="ledger.name", read_only=True)
     duplicate_note = serializers.SerializerMethodField()
+    sync_state = serializers.SerializerMethodField()
 
     class Meta:
         model = BankTransaction
@@ -50,7 +51,8 @@ class BankTransactionSerializer(serializers.ModelSerializer):
             "enable_gst", "gst_rate", "taxable_value",
             "igst", "cgst", "sgst",
             "igst_ledger", "cgst_ledger", "sgst_ledger",
-            "status", "tally_synced", "tally_sync_message",
+            "status", "tally_synced", "tally_sync_message", "sync_state",
+            "handed_over_at",
             "duplicate_note",
             "created_at", "updated_at",
         ]
@@ -58,7 +60,8 @@ class BankTransactionSerializer(serializers.ModelSerializer):
             "id", "statement", "statement_name", "row_index",
             "bank_ledger", "bank_ledger_name", "txn_date",
             "description", "deposit", "withdrawal", "ledger_name",
-            "status", "tally_synced", "tally_sync_message",
+            "status", "tally_synced", "tally_sync_message", "sync_state",
+            "handed_over_at",
             "duplicate_note",
             "created_at", "updated_at",
         ]
@@ -66,6 +69,23 @@ class BankTransactionSerializer(serializers.ModelSerializer):
     def get_duplicate_note(self, obj) -> str:
         """Set when GSTR-2A carries this same charge too."""
         return (self.context.get("duplicate_notes") or {}).get(obj.id, "")
+
+    def get_sync_state(self, obj) -> str:
+        """The row's own state, as the Status column shows it.
+
+        ``status`` and ``tally_synced`` are two flags that together mean
+        three things; the grid needs the three, and deriving them in one
+        place keeps the UI and the API from disagreeing. Queued means the
+        bridge may pull it; Synced means it already did.
+        """
+        if obj.tally_synced:
+            return "Synced"
+        if obj.status == BankTransaction.Status.SYNCED:
+            # Handed over but unconfirmed is its own thing: the feed will
+            # not serve it a second time, so if it never reached Tally the
+            # operator has to send it again rather than wait.
+            return "Sent" if obj.handed_over_at else "Queued"
+        return "Draft"
 
 
 class BankColumnMappingSerializer(serializers.ModelSerializer):

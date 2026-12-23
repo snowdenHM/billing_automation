@@ -45,20 +45,55 @@ class BaseOrgModel(models.Model):
         abstract = True
 
 
+#: First bytes that identify a statement upload. Only PDF and xlsx are
+#: here: a CSV has no signature, and an .xls can be any of three container
+#: formats. An extension is a label the uploader chose, so a `.pdf` that
+#: is really an HTML error page or a zip is refused before any parser
+#: opens it — the same discipline as ``validators._MAGIC_BYTES``.
+_STATEMENT_MAGIC_BYTES = {
+    ".pdf": (b"%PDF-",),
+    ".xlsx": (b"PK\x03\x04",),
+}
+
+
 def validate_statement_extension(value):
-    """Allow only the spreadsheet exports the parser can actually read.
+    """Allow only the exports the parser can actually read.
 
     Deliberately NOT ``apps.common.validators.validate_file_extension``:
-    that one allows PDF and images and is what the bill models use. A bank
-    statement here is a sheet, and handing the parser a PDF would fail
-    halfway through with a stack trace instead of at the door.
+    that one allows images, which have no table in them at all. PDF is
+    here because ``pdf_table`` reconstructs its grid; a scan with no text
+    layer still gets through this check and is refused, with a reason, at
+    analysis.
     """
-    allowed = {".xlsx", ".xls", ".csv"}
+    allowed = {".xlsx", ".xls", ".csv", ".pdf"}
     ext = os.path.splitext(getattr(value, "name", ""))[1].lower()
     if ext not in allowed:
         raise ValidationError(
-            f"Unsupported file '{ext}'. Download the statement as Excel or CSV "
+            f"Unsupported file '{ext}'. Upload the statement as Excel, CSV or PDF "
             f"({', '.join(sorted(allowed))})."
+        )
+
+    signatures = _STATEMENT_MAGIC_BYTES.get(ext)
+    if not signatures:
+        return
+    try:
+        pos = value.tell() if hasattr(value, "tell") else None
+        if hasattr(value, "seek"):
+            value.seek(0)
+        head = value.read(8)
+        if hasattr(value, "seek"):
+            # The caller still has to save this file; a consumed stream
+            # writes zero bytes.
+            value.seek(pos if pos is not None else 0)
+    except Exception:
+        return
+
+    if not head:
+        raise ValidationError("The file is empty.")
+    if not any(head.startswith(sig) for sig in signatures):
+        raise ValidationError(
+            f"This file is named '{ext}' but its contents are not a valid "
+            f"{ext.lstrip('.').upper()}. Re-export it and upload again."
         )
 
 
@@ -281,6 +316,19 @@ class BankTransaction(BaseOrgModel):
     # and is skipped at import. ``occurrence`` is folded in so two
     # genuinely identical charges on one day survive as two rows.
     row_hash = models.CharField(max_length=64, db_index=True)
+
+    # When the sync feed last handed this voucher to the Tally bridge.
+    # The feed serves a voucher once and then stops: the bridge confirms
+    # a posting through ``transactions/tally_status/``, which the
+    # connector does not implement for banking yet, so without this the
+    # same voucher would be served on every poll and Tally would receive
+    # it again each time. A voucher that did not arrive is visible — the
+    # row still reads Queued — and the operator re-sends it deliberately
+    # with To Draft and Sync. A duplicate voucher is invisible and
+    # corrupts the books, so of the two this is the safer failure.
+    # Once the bridge calls back, this stops mattering: a confirmed row
+    # leaves the feed on ``tally_synced`` as it always did.
+    handed_over_at = models.DateTimeField(null=True, blank=True, db_index=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

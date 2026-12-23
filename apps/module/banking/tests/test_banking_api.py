@@ -14,6 +14,7 @@ from rest_framework.test import APIClient
 
 from apps.module.banking.models import BankStatement, BankTransaction
 
+from . import pdf_fixtures as pdfs
 from .test_banking import BankingFixture, build_statement_xlsx, upload
 
 MAP = {"date": 2, "description": 4, "withdrawal": 5, "deposit": 6}
@@ -192,15 +193,85 @@ class BankingApiTests(BankingFixture):
         self.assertTrue(second.is_duplicate)
         self.assertIn("Same file as", second.duplicate_description)
 
-    def test_a_pdf_is_refused_at_the_door(self):
+    def test_a_file_named_pdf_that_is_not_one_is_refused_at_the_door(self):
         response = self.client.post(
             self._url("statements-upload"),
-            {"file": upload("statement.pdf", b"%PDF-1.4 fake"),
+            {"file": upload("statement.pdf", b"<html>Session expired</html>"),
              "bank_ledger": str(self.icici.id)},
             format="multipart",
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.data["error_code"], "INVALID_FILE")
+
+    def test_an_image_is_still_refused_at_the_door(self):
+        response = self.client.post(
+            self._url("statements-upload"),
+            {"file": upload("statement.png", b"\x89PNG\r\n\x1a\n"),
+             "bank_ledger": str(self.icici.id)},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.data["error_code"], "INVALID_FILE")
+
+    def test_upload_preview_analyze_a_pdf_statement(self):
+        response = self.client.post(
+            self._url("statements-upload"),
+            {"file": upload("icici.pdf", pdfs.whitespace_statement()),
+             "bank_ledger": str(self.icici.id)},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        statement_id = response.data["id"]
+
+        preview = self.client.get(
+            self._url("statement-preview", statement_id=statement_id)
+        )
+        self.assertEqual(preview.status_code, status.HTTP_200_OK, preview.data)
+        self.assertEqual(preview.data["headers"][0], "Txn Date")
+        self.assertEqual(preview.data["column_map"]["withdrawal"], 2)
+        self.assertEqual(
+            preview.data["rows"][0][1], "NEFT DR-AGGARWAL TRADE LINK-PAYMENT",
+        )
+
+        analyze = self.client.post(
+            self._url("statement-analyze", statement_id=statement_id),
+            {"column_map": preview.data["column_map"]}, format="json",
+        )
+        self.assertEqual(analyze.status_code, status.HTTP_200_OK, analyze.data)
+        self.assertEqual(analyze.data["created"], 4)
+        self.assertEqual(analyze.data["status"], "Analysed")
+
+        rows = BankTransaction.objects.filter(
+            statement_id=statement_id,
+        ).order_by("row_index")
+        self.assertEqual(
+            [str(r.withdrawal) for r in rows],
+            ["5000.00", "0.00", "143193.55", "590.00"],
+        )
+
+    def test_analyzing_a_scanned_pdf_returns_a_short_reason(self):
+        response = self.client.post(
+            self._url("statements-upload"),
+            {"file": upload("scan.pdf", pdfs.scanned_statement()),
+             "bank_ledger": str(self.icici.id)},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        statement_id = response.data["id"]
+
+        preview = self.client.get(
+            self._url("statement-preview", statement_id=statement_id)
+        )
+        self.assertEqual(preview.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(preview.data["error_code"], "STATEMENT_UNREADABLE")
+        self.assertIn("no text", preview.data["message"].lower())
+
+        analyze = self.client.post(
+            self._url("statement-analyze", statement_id=statement_id),
+            {}, format="json",
+        )
+        self.assertEqual(analyze.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("no text", analyze.data["message"].lower())
 
     def test_statement_template_downloads(self):
         response = self.client.get(self._url("statements-template"))

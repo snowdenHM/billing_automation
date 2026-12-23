@@ -35,6 +35,40 @@ SYNC_FEED_MAX_TRANSACTIONS = 200
 LEDGER_FIELDS = ("ledger", "igst_ledger", "cgst_ledger", "sgst_ledger")
 MONEY_FIELDS = ("taxable_value", "igst", "cgst", "sgst")
 
+SYNC_RELATIONS = (
+    "statement", "bank_ledger", "ledger",
+    "igst_ledger", "cgst_ledger", "sgst_ledger",
+)
+
+
+def _is_locked(txn) -> bool:
+    """True only once Tally has confirmed the voucher is posted.
+
+    Queued (``status=Synced``, ``tally_synced=False``) stays editable, as
+    every other feed in this product already decides it — see the
+    re-verification rule in ``tally/views/vendor_bills.py``, which names
+    that state "Synced (not posted)". The connector does not implement
+    ``transactions/tally_status/`` for banking yet, so ``tally_synced``
+    can stay false indefinitely; locking on the queue state would strand
+    every queued row with no way back. ``transactions_unqueue`` is how a
+    row leaves the feed, which is a different need from editing it.
+    """
+    return bool(txn.tally_synced)
+
+
+def _blocking_reason(txn, organization):
+    """Why this row cannot be synced yet, or ``None``.
+
+    The single gate for Save and Sync alike: building the payload is what
+    knows the rules, so asking it is the only way the two actions cannot
+    drift apart.
+    """
+    try:
+        prepare_transaction_sync_data(txn, organization)
+    except ValueError as exc:
+        return str(exc)
+    return None
+
 
 @extend_schema(summary="List bank transactions", tags=["Banking"])
 @requires(roles.VIEW_BILLS)
@@ -158,6 +192,58 @@ def _apply_patch(txn, patch, organization, bank_cash_ids, ledger_cache):
     return changed
 
 
+def _apply_patches(request, organization):
+    """Apply a request's ``transactions`` list.
+
+    Returns ``(updated, locked, error_response)``; exactly one of the
+    first pair and the last is meaningful. Shared by update and save so
+    the two cannot disagree about what an edit means.
+    """
+    patches = request.data.get("transactions")
+    if not isinstance(patches, list) or not patches:
+        return None, None, Response(
+            {"error": "Nothing to update",
+             "message": "Send a transactions list.",
+             "error_code": "NO_TRANSACTIONS"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    ids = [p.get("id") for p in patches if p.get("id")]
+    rows = {
+        str(t.id): t
+        for t in BankTransaction.objects
+        .filter(organization=organization, id__in=ids)
+        .select_related(*SYNC_RELATIONS)
+    }
+    bank_cash_ids = bank_cash_ledger_ids(organization)
+    ledger_cache = {}
+
+    updated, locked = [], []
+    with db_transaction.atomic():
+        for patch in patches:
+            txn = rows.get(str(patch.get("id")))
+            if txn is None:
+                continue
+            if _is_locked(txn):
+                # A posted voucher is Tally's record now; editing the
+                # row here would only make the two disagree.
+                locked.append(str(txn.id))
+                continue
+            try:
+                changed = _apply_patch(txn, patch, organization, bank_cash_ids, ledger_cache)
+            except ValueError as exc:
+                return None, None, Response(
+                    {"error": "Invalid update", "message": str(exc),
+                     "error_code": "INVALID_TRANSACTION_UPDATE"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            if changed:
+                txn.save(update_fields=sorted(set(changed)) + ["updated_at"])
+            updated.append(txn)
+
+    return updated, locked, None
+
+
 @extend_schema(
     summary="Update bank transactions",
     description="Patch one or many rows: ledger, voucher type, GST.",
@@ -171,47 +257,51 @@ def transactions_update(request, org_id):
     if error:
         return error
 
-    patches = request.data.get("transactions")
-    if not isinstance(patches, list) or not patches:
-        return Response(
-            {"error": "Nothing to update",
-             "message": "Send a transactions list.",
-             "error_code": "NO_TRANSACTIONS"},
-            status=status.HTTP_400_BAD_REQUEST,
-        )
-
-    ids = [p.get("id") for p in patches if p.get("id")]
-    rows = {
-        str(t.id): t
-        for t in BankTransaction.objects.filter(organization=organization, id__in=ids)
-    }
-    bank_cash_ids = bank_cash_ledger_ids(organization)
-    ledger_cache = {}
-
-    updated = []
-    with db_transaction.atomic():
-        for patch in patches:
-            txn = rows.get(str(patch.get("id")))
-            if txn is None:
-                continue
-            if txn.tally_synced:
-                # A posted voucher is Tally's record now; editing the row
-                # here would only make the two disagree.
-                continue
-            try:
-                changed = _apply_patch(txn, patch, organization, bank_cash_ids, ledger_cache)
-            except ValueError as exc:
-                return Response(
-                    {"error": "Invalid update", "message": str(exc),
-                     "error_code": "INVALID_TRANSACTION_UPDATE"},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            if changed:
-                txn.save(update_fields=sorted(set(changed)) + ["updated_at"])
-            updated.append(txn)
+    updated, locked, failed = _apply_patches(request, organization)
+    if failed is not None:
+        return failed
 
     return Response({
         "count": len(updated),
+        "locked": locked,
+        "results": BankTransactionSerializer(updated, many=True).data,
+    })
+
+
+@extend_schema(
+    summary="Save bank transactions",
+    description="Persist edits and run the sync gate, without queueing.",
+    tags=["Banking"],
+)
+@requires(roles.EDIT_BILLS)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated, HasOrgPermission])
+def transactions_save(request, org_id):
+    """Save = update + the sync gate, and nothing is queued.
+
+    The Verify button on the bill screens, for this grid: it writes what
+    the operator typed and then tells them which rows Tally would refuse,
+    while they are still looking at them. ``transactions_sync`` runs the
+    same gate, so a clean Save means a Sync that queues everything.
+    """
+    organization, error = _org_or_404(request, org_id)
+    if error:
+        return error
+
+    updated, locked, failed = _apply_patches(request, organization)
+    if failed is not None:
+        return failed
+
+    blocked = []
+    for txn in updated:
+        reason = _blocking_reason(txn, organization)
+        if reason:
+            blocked.append({"id": str(txn.id), "reason": reason})
+
+    return Response({
+        "saved": len(updated),
+        "blocked": blocked,
+        "locked": locked,
         "results": BankTransactionSerializer(updated, many=True).data,
     })
 
@@ -271,26 +361,28 @@ def transactions_sync(request, org_id):
     rows = list(
         BankTransaction.objects
         .filter(organization=organization, id__in=ids, tally_synced=False)
-        .select_related("statement", "bank_ledger", "ledger",
-                        "igst_ledger", "cgst_ledger", "sgst_ledger")
+        .select_related(*SYNC_RELATIONS)
     )
 
     queued, blocked = [], []
     for txn in rows:
-        try:
-            # Built and thrown away: the point is to refuse a row the
-            # bridge would choke on while the operator is still looking
-            # at it, rather than at poll time when nobody is.
-            prepare_transaction_sync_data(txn, organization)
-        except ValueError as exc:
-            blocked.append({"id": str(txn.id), "reason": str(exc)})
+        # The same gate Save runs: refuse a row the bridge would choke on
+        # while the operator is still looking at it, rather than at poll
+        # time when nobody is.
+        reason = _blocking_reason(txn, organization)
+        if reason:
+            blocked.append({"id": str(txn.id), "reason": reason})
             continue
         queued.append(txn)
 
     if queued:
+        # Clearing the hand-over stamp is what makes a deliberate re-send
+        # work: the feed serves a voucher once, and queueing it again is
+        # the operator saying to send it again.
         BankTransaction.objects.filter(id__in=[t.id for t in queued]).update(
             status=BankTransaction.Status.SYNCED,
             tally_sync_message=None,
+            handed_over_at=None,
             updated_at=timezone.now(),
         )
 
@@ -299,6 +391,66 @@ def transactions_sync(request, org_id):
         "blocked": blocked,
         "results": BankTransactionSerializer(
             BankTransaction.objects.filter(id__in=[t.id for t in queued]), many=True,
+        ).data,
+    })
+
+
+@extend_schema(
+    summary="Pull queued bank transactions back to Draft",
+    description="Reopen a row that is queued but not yet posted in Tally.",
+    tags=["Banking"],
+)
+@requires(roles.SYNC_BILLS)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated, HasOrgPermission])
+def transactions_unqueue(request, org_id):
+    """The way back out of ``status=Synced``.
+
+    Queueing locks the row, but ``tally_synced`` only becomes true when
+    the bridge calls ``transactions/tally_status/`` — which the connector
+    does not implement for banking yet. Without this, a row queued by
+    mistake would be uneditable forever. A row the bridge *has* confirmed
+    is Tally's record and is refused here.
+    """
+    organization, error = _org_or_404(request, org_id)
+    if error:
+        return error
+
+    ids = request.data.get("transaction_ids") or []
+    if not isinstance(ids, list) or not ids:
+        return Response(
+            {"error": "Nothing selected",
+             "message": "Select the transactions to reopen.",
+             "error_code": "NO_TRANSACTIONS"},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    rows = list(
+        BankTransaction.objects
+        .filter(organization=organization, id__in=ids)
+        .select_related(*SYNC_RELATIONS)
+    )
+    reopen = [t for t in rows if not t.tally_synced]
+    blocked = [
+        {"id": str(t.id), "reason": "Already posted to Tally."}
+        for t in rows if t.tally_synced
+    ]
+
+    if reopen:
+        BankTransaction.objects.filter(id__in=[t.id for t in reopen]).update(
+            status=BankTransaction.Status.DRAFT,
+            tally_sync_message=None,
+            handed_over_at=None,
+            updated_at=timezone.now(),
+        )
+
+    return Response({
+        "unqueued": len(reopen),
+        "blocked": blocked,
+        "results": BankTransactionSerializer(
+            BankTransaction.objects.filter(id__in=[t.id for t in reopen])
+            .select_related(*SYNC_RELATIONS),
+            many=True,
         ).data,
     })
 
@@ -321,6 +473,8 @@ def transactions_sync_list(request, org_id):
             organization=organization,
             status=BankTransaction.Status.SYNCED,
             tally_synced=False,
+            # Served once. See ``BankTransaction.handed_over_at``.
+            handed_over_at__isnull=True,
         )
         .select_related("statement", "bank_ledger", "bank_ledger__parent",
                         "ledger", "ledger__parent",
@@ -330,10 +484,17 @@ def transactions_sync_list(request, org_id):
         .order_by("txn_date", "row_index")[:SYNC_FEED_MAX_TRANSACTIONS]
     )
 
-    xml_payload, _included, skipped = build_batch_payload(rows, organization)
+    xml_payload, included, skipped = build_batch_payload(rows, organization)
     for entry in skipped:
         BankTransaction.objects.filter(id=entry["id"]).update(
             tally_sync_message=f"Not sent to Tally — {entry['reason']}",
+        )
+    # Only what is actually in the envelope is marked as handed over. A
+    # row left out for being unbuildable stays in the feed, because the
+    # operator can still fix it.
+    if included:
+        BankTransaction.objects.filter(id__in=[t.id for t in included]).update(
+            handed_over_at=timezone.now(),
         )
     return HttpResponse(xml_payload, content_type="application/xml; charset=utf-8")
 

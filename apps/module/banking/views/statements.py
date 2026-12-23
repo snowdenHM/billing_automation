@@ -106,8 +106,9 @@ def statements_upload(request, org_id):
 
     # Statements are NOT metered against the monthly bill quota. The
     # quota counts bills, and a bill is one AI analysis: that is the cost
-    # the plan prices. A statement runs no model at all — it is a
-    # spreadsheet read with openpyxl — and one upload can carry three
+    # the plan prices. A statement runs no model at all — it is a sheet
+    # read with openpyxl, or a PDF grid rebuilt from glyph positions with
+    # pdfplumber, neither of which costs a token — and one upload can carry three
     # hundred transactions, so counting it as one bill would undercharge
     # while counting its rows as bills would make a month's banking
     # consume an entire plan. Neither is what the plan sells.
