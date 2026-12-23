@@ -45,6 +45,7 @@ from ..serializers.expense_bills import (
 )
 from .helpers import (
     explain_account_type_refusal,
+    explain_reverse_charge_refusal,
     zoho_api_base,
     get_zoho_credentials,
     refresh_zoho_access_token,
@@ -509,6 +510,9 @@ def expense_bill_sync_view(request, org_id, bill_id):
                 # Zoho names no account when it refuses one. Say which
                 # were sent, or the operator has nothing to go on.
                 error_message = explain_account_type_refusal(
+                    organization, error_message, expense_data,
+                )
+                error_message = explain_reverse_charge_refusal(
                     organization, error_message, expense_data,
                 )
                 logger.error(f"[EXPENSE SYNC] Zoho API error {response.status_code}: {error_message}")

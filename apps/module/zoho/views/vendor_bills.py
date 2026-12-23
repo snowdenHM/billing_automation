@@ -81,6 +81,7 @@ from apps.common.services.party_defaults import (
 )
 from .helpers import (
     explain_account_type_refusal,
+    explain_reverse_charge_refusal,
     zoho_api_base,
     get_zoho_credentials,
     refresh_zoho_access_token,
@@ -1829,6 +1830,16 @@ def vendor_bill_sync_view(request, org_id, bill_id):
 
             logger.info(f"Added {len(bill_data['line_items'])} individual line items")
 
+        # Reverse charge is set per line in our UI but Zoho carries it on the
+        # bill. Without this the checkbox was saved and never sent, and Zoho
+        # refuses the bill outright for an unregistered vendor.
+        reverse_charge = any(item.reverse_charge_tax_id for item in zoho_products)
+        consolidated = getattr(zoho_bill, 'consolidated_product', None)
+        if consolidated is not None and consolidated.reverse_charge_tax_id:
+            reverse_charge = True
+        if reverse_charge:
+            bill_data['is_reverse_charge_applied'] = True
+
         # Add due date if provided
         if due_date_str:
             bill_data['due_date'] = due_date_str
@@ -1941,6 +1952,9 @@ def vendor_bill_sync_view(request, org_id, bill_id):
                 # Zoho names no account when it refuses one. Say which
                 # were sent, or the operator has nothing to go on.
                 error_message = explain_account_type_refusal(
+                    organization, error_message, bill_data,
+                )
+                error_message = explain_reverse_charge_refusal(
                     organization, error_message, bill_data,
                 )
                 logger.error(f"Zoho sync failed: {response.status_code} - {error_message}")

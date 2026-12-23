@@ -30,7 +30,7 @@ from apps.common.services.suggestions import (
 )
 from apps.common.utils import get_organization_from_request
 
-from .helpers import get_zoho_credentials, refresh_zoho_access_token, explain_account_type_refusal
+from .helpers import get_zoho_credentials, refresh_zoho_access_token, explain_account_type_refusal, explain_reverse_charge_refusal
 
 logger = logging.getLogger(__name__)
 
@@ -346,6 +346,9 @@ def zoho_payment_sync_base(
         # Zoho names no account when it refuses one. Say which
         # were sent, or the operator has nothing to go on.
         error_message = explain_account_type_refusal(
+            organization, error_message, payload,
+        )
+        error_message = explain_reverse_charge_refusal(
             organization, error_message, payload,
         )
         logger.error("[%s SYNC] Zoho API error %s: %s", tag, response.status_code, error_message)

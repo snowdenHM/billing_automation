@@ -82,6 +82,7 @@ from .bill_view_helpers import (
 )
 from .helpers import (
     explain_account_type_refusal,
+    explain_reverse_charge_refusal,
     find_zoho_customer_ledger_enhanced,
     get_zoho_credentials,
     refresh_zoho_access_token,
@@ -580,6 +581,9 @@ def sales_bill_sync_view(request, org_id, bill_id):
         # Zoho names no account when it refuses one. Say which
         # were sent, or the operator has nothing to go on.
         error_message = explain_account_type_refusal(
+            organization, error_message, payload,
+        )
+        error_message = explain_reverse_charge_refusal(
             organization, error_message, payload,
         )
         logger.error("[SALES SYNC] Zoho API error %s: %s", response.status_code, error_message)

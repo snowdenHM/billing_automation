@@ -724,3 +724,46 @@ def explain_account_type_refusal(organization, message, payload):
         "Zoho will not accept one of these on this voucher — change the "
         "line that uses it, then sync again."
     )
+
+
+#: Zoho's wording when the vendor is not GST registered on its side and
+#: the bill was not marked reverse charge.
+_REVERSE_CHARGE_REFUSAL = "reverse charge should be applied"
+
+
+def explain_reverse_charge_refusal(organization, message, payload):
+    """Name the vendor Zoho considers unregistered, and the two ways out.
+
+    Zoho's message says what rule was broken but not which vendor broke
+    it, so the operator cannot tell whether the bill is wrong or the
+    vendor master is.
+
+    Any other message is returned untouched.
+    """
+    if _REVERSE_CHARGE_REFUSAL not in (message or "").lower():
+        return message
+
+    if isinstance(payload, (str, bytes)):
+        try:
+            payload = json.loads(payload)
+        except (ValueError, TypeError):
+            return message
+    if not isinstance(payload, dict):
+        return message
+
+    vendor_id = payload.get("vendor_id")
+    vendor = None
+    if vendor_id:
+        vendor = ZohoVendor.objects.filter(
+            organization=organization, contactId=str(vendor_id),
+        ).first()
+
+    who = f"{vendor.companyName}" if vendor else "this vendor"
+    treatment = (vendor.gst_treatment or "") if vendor else ""
+    seen = f" (Zoho holds it as '{treatment}')" if treatment else ""
+
+    return (
+        f"{message} Zoho treats {who} as not GST registered{seen}. "
+        "Either tick Reverse Charge on the lines and sync again, or add "
+        "the vendor's GST number in Zoho Books and set it to registered."
+    )
