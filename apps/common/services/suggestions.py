@@ -65,6 +65,16 @@ LEARNABLE = (
     # different model — so the Zoho names sit in the same list rather
     # than in a second one that would have to be kept in step.
     "paid_through_account",
+    # The receipt's mirror of ``paid_through_account``, and the expense's
+    # bill-level account. Both were left out when the Zoho names were
+    # added, so a Zoho receipt and a Zoho expense had no learnable field
+    # at all and their detail pages could only ever be offered nothing.
+    # Only ``ReceiptZohoBill`` and ``ExpenseZohoBill`` carry these at
+    # voucher level; the Tally and Zoho ``chart_of_accounts`` on *line*
+    # models is never passed here, because the callers pass the analysed
+    # bill.
+    "deposit_to_account",
+    "chart_of_accounts",
     "discount_account",
     "tds_tcs_id",
     "vendor_coa",

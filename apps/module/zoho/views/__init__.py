@@ -54,6 +54,7 @@ from .vendor_bills import (
 from .bill_move import move_bill_between_modules_view
 
 # Creating a vendor or customer in Zoho Books
+from .accounts import zoho_account_create_view
 from .contacts import zoho_contact_create_view
 
 # Expense bills

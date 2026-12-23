@@ -22,6 +22,7 @@ from .views import (
     vendor_bill_sync_view,
     vendor_bill_delete_view,
     move_bill_between_modules_view,
+    zoho_account_create_view,
     zoho_contact_create_view,
     # Credentials / OAuth
     zoho_credentials_view,
@@ -139,6 +140,7 @@ urlpatterns = [
 
         # Creating a master in Zoho, rather than reading one back.
         path('contacts/create/', zoho_contact_create_view, name='zoho_contact_create'),
+        path('accounts/create/', zoho_account_create_view, name='zoho_account_create'),
 
         # ============================================================================
         # Bill Moving Between Modules API Endpoints

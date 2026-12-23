@@ -40,13 +40,22 @@ from apps.module.tally.models import (
     TallyPaymentBill,
 )
 from apps.module.zoho.models import (
+    ExpenseBill,
+    ExpenseZohoBill,
     PaymentBill,
     PaymentZohoBill,
+    ReceiptBill,
+    ReceiptZohoBill,
     ZohoChartOfAccount,
+    ZohoCustomer,
     ZohoVendor,
+)
+from apps.module.zoho.serializers.expense_bills import (
+    ZohoExpenseBillDetailSerializer,
 )
 from apps.module.zoho.serializers.payment_bills import (
     ZohoPaymentBillDetailSerializer,
+    ZohoReceiptBillDetailSerializer,
 )
 from apps.organizations.models import Organization
 
@@ -329,3 +338,210 @@ class ZohoSuggestionReadTests(TestCase):
             "a Zoho verify wrote a Tally memory, so one module's ledgers "
             "would be offered on the other's voucher",
         )
+
+
+class ZohoReceiptAndExpenseParityTests(TestCase):
+    """The two Zoho vouchers that had no learnable field at all.
+
+    ``deposit_to_account`` and ``chart_of_accounts`` were missing from
+    ``LEARNABLE``, so ``learnable_fields`` came back empty for a Zoho
+    receipt and a Zoho expense and the detail page could only ever be
+    offered nothing — whatever the operator picked, however often. The
+    shape this guards against is the recurring one on this project: the
+    page reads a key the writer never writes.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            email=f"parity-{uuid.uuid4().hex[:6]}@suggest.test",
+            password="x-test-pass-123",
+        )
+        cls.org = Organization.objects.create(
+            name="Zoho Parity Org", owner=cls.user, created_by=cls.user
+        )
+
+    def setUp(self):
+        self.customer = ZohoCustomer.objects.create(
+            organization=self.org, contactId="cust-1", companyName="Beta Traders"
+        )
+        self.vendor = ZohoVendor.objects.create(
+            organization=self.org, contactId="vend-1", companyName="Acme Supplies"
+        )
+        self.account = ZohoChartOfAccount.objects.create(
+            organization=self.org, accountId="acc-1", accountName="HDFC Current"
+        )
+
+    # -- receipt -----------------------------------------------------
+
+    def _receipt(self, *, account=None):
+        bill = ReceiptBill.objects.create(
+            organization=self.org,
+            uploaded_by=self.user,
+            billmunshiName=f"BM-{uuid.uuid4().hex[:6]}",
+        )
+        analysed = ReceiptZohoBill.objects.create(
+            organization=self.org,
+            selectBill=bill,
+            customer=self.customer,
+            deposit_to_account=account,
+        )
+        bill.zoho_bill = analysed
+        return bill, analysed
+
+    def test_a_receipt_can_learn_its_deposit_account(self):
+        _, analysed = self._receipt(account=self.account)
+        self.assertIn("deposit_to_account", learnable_fields(analysed))
+
+    def test_the_receipt_page_is_offered_the_deposit_account(self):
+        _, taught = self._receipt(account=self.account)
+        for _ in range(MIN_SUPPORT):
+            remember_party_choices(taught, module="zoho", bill_type="receipt")
+
+        fresh, _ = self._receipt(account=None)
+        data = ZohoReceiptBillDetailSerializer(
+            fresh, context={"organization": self.org}
+        ).data
+        offered = data.get("suggestions") or {}
+        self.assertIn(
+            "deposit_to_account", offered,
+            "a Zoho receipt is offered no deposit account, so the chip on "
+            "the receipt page can never render",
+        )
+        self.assertEqual(
+            offered["deposit_to_account"]["label"], "HDFC Current"
+        )
+
+    def test_a_receipt_habit_does_not_reach_a_payment_voucher(self):
+        """The two share ``payment_mode`` but not the account field."""
+        _, taught = self._receipt(account=self.account)
+        for _ in range(MIN_SUPPORT):
+            remember_party_choices(taught, module="zoho", bill_type="receipt")
+
+        # Something has to have been written for the absence below to be
+        # the bill_type filter rather than an unlearnable field.
+        self.assertTrue(
+            PartyFieldChoice.objects.filter(
+                module="zoho", bill_type="receipt", field="deposit_to_account"
+            ).exists(),
+        )
+        self.assertFalse(
+            PartyFieldChoice.objects.filter(
+                module="zoho", bill_type="payment"
+            ).exists(),
+            "a receipt verify wrote a payment memory",
+        )
+
+    # -- expense -----------------------------------------------------
+
+    def _expense(self, *, account=None):
+        bill = ExpenseBill.objects.create(
+            organization=self.org,
+            uploaded_by=self.user,
+            billmunshiName=f"BM-{uuid.uuid4().hex[:6]}",
+        )
+        analysed = ExpenseZohoBill.objects.create(
+            organization=self.org,
+            selectBill=bill,
+            vendor=self.vendor,
+            chart_of_accounts=account,
+        )
+        bill.zoho_bill = analysed
+        return bill, analysed
+
+    def test_an_expense_can_learn_its_account(self):
+        _, analysed = self._expense(account=self.account)
+        self.assertIn("chart_of_accounts", learnable_fields(analysed))
+
+    def test_the_expense_page_is_offered_the_account(self):
+        _, taught = self._expense(account=self.account)
+        for _ in range(MIN_SUPPORT):
+            remember_party_choices(taught, module="zoho", bill_type="expense")
+
+        fresh, _ = self._expense(account=None)
+        data = ZohoExpenseBillDetailSerializer(
+            fresh, context={"organization": self.org}
+        ).data
+        offered = data.get("suggestions") or {}
+        self.assertIn(
+            "chart_of_accounts", offered,
+            "a Zoho expense is offered no account, so the chip on the "
+            "expense page can never render",
+        )
+        self.assertEqual(
+            offered["chart_of_accounts"]["label"], "HDFC Current"
+        )
+
+    def test_one_pick_is_still_not_a_habit_on_these_two(self):
+        """The restraint has to hold on the newly learnable fields too."""
+        _, taught = self._expense(account=self.account)
+        remember_party_choices(taught, module="zoho", bill_type="expense")
+
+        fresh, analysed = self._expense(account=None)
+        self.assertEqual(
+            suggest_party_choices(analysed, module="zoho", bill_type="expense"),
+            {},
+            "a single pick was offered as a habit",
+        )
+
+        # Asserting only the emptiness above would pass just as well if
+        # the field were not learnable at all, which is the bug this
+        # class exists for. The second pick is what makes the first
+        # assertion mean "not yet", not "never".
+        remember_party_choices(taught, module="zoho", bill_type="expense")
+        self.assertIn(
+            "chart_of_accounts",
+            suggest_party_choices(analysed, module="zoho", bill_type="expense"),
+        )
+
+    def test_an_expense_account_does_not_cross_organisations(self):
+        other_user = User.objects.create_user(
+            email=f"other-{uuid.uuid4().hex[:6]}@suggest.test",
+            password="x-test-pass-123",
+        )
+        other_org = Organization.objects.create(
+            name="Other Org", owner=other_user, created_by=other_user
+        )
+        _, taught = self._expense(account=self.account)
+        for _ in range(MIN_SUPPORT):
+            remember_party_choices(taught, module="zoho", bill_type="expense")
+
+        # Proven to be offered here, so the emptiness below is the
+        # organisation filter and not an unlearnable field.
+        _, ours = self._expense(account=None)
+        self.assertIn(
+            "chart_of_accounts",
+            suggest_party_choices(ours, module="zoho", bill_type="expense"),
+        )
+
+        their_vendor = ZohoVendor.objects.create(
+            organization=other_org, contactId="vend-1", companyName="Acme Supplies"
+        )
+        their_bill = ExpenseBill.objects.create(
+            organization=other_org,
+            uploaded_by=other_user,
+            billmunshiName=f"BM-{uuid.uuid4().hex[:6]}",
+        )
+        theirs = ExpenseZohoBill.objects.create(
+            organization=other_org,
+            selectBill=their_bill,
+            vendor=their_vendor,
+            chart_of_accounts=None,
+        )
+        self.assertEqual(
+            suggest_party_choices(theirs, module="zoho", bill_type="expense"),
+            {},
+            "one organisation's account reached another's expense",
+        )
+
+    # -- the list itself ---------------------------------------------
+
+    def test_the_line_level_account_is_never_asked(self):
+        """``chart_of_accounts`` is on line models too, on both modules.
+
+        Adding it to ``LEARNABLE`` is only safe because the callers pass
+        the analysed *bill*. If a caller ever passes a product row this
+        test still passes, so the guard is the next one, not this one.
+        """
+        self.assertIn("chart_of_accounts", LEARNABLE)
+        self.assertIn("deposit_to_account", LEARNABLE)

@@ -7,6 +7,7 @@ import json
 import logging
 
 from django.db import transaction
+from django.db.models import Q
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.response import Response
@@ -147,9 +148,16 @@ class MasterAPIView(APIView):
         created_items, failed_items, updated_items = [], [], []
 
         try:
-            with transaction.atomic():
-                for i, entry in enumerate(stockitem_data):
-                    try:
+            # Deliberately not one transaction around the whole batch. It
+            # used to be, and a single item that broke the unique
+            # constraint took the rest down with it: items already written
+            # were rolled back, items after it failed with "current
+            # transaction is aborted", and the response still reported
+            # them as created. A savepoint per item keeps one bad master
+            # from discarding a whole sync.
+            for i, entry in enumerate(stockitem_data):
+                try:
+                    with transaction.atomic():
                         company = entry.get("Company", "").strip().replace("\r\n", "").replace("\n", "")
                         item_data = {
                             "master_id": entry.get("Master_Id", ""),
@@ -167,12 +175,59 @@ class MasterAPIView(APIView):
 
                         master_id = entry.get("Master_Id", "")
                         if master_id and organization:
-                            stock_item, created = StockItem.objects.update_or_create(
-                                master_id=master_id, organization=organization, defaults=item_data
-                            )
+                            stock_item = StockItem.objects.filter(
+                                master_id=master_id, organization=organization
+                            ).first()
+                            if stock_item is None:
+                                # An item the operator quick-added from a
+                                # bill has no master_id until Tally creates
+                                # it and sends it back here. Without this
+                                # the acknowledgement arrives as a *second*
+                                # row, and the two read identically in the
+                                # masters list - except that picking the
+                                # wrong one puts a line on a bill that
+                                # Tally has never heard of.
+                                #
+                                # Adoption is narrow on purpose: same name,
+                                # same company, and only a row that carries
+                                # no id of its own. Two companies may each
+                                # hold an item of one name and they are not
+                                # the same item; merging those would be
+                                # worse than the duplicate being removed.
+                                stock_item = StockItem.objects.filter(
+                                    organization=organization,
+                                    name__iexact=item_data["name"],
+                                    company=company,
+                                ).filter(
+                                    Q(master_id__isnull=True) | Q(master_id="")
+                                ).first()
+                            if stock_item is None:
+                                stock_item = StockItem.objects.create(**item_data)
+                                created = True
+                            else:
+                                for field, value in item_data.items():
+                                    setattr(stock_item, field, value)
+                                stock_item.save()
+                                created = False
                         else:
-                            stock_item = StockItem.objects.create(**item_data)
-                            created = True
+                            # Tally sent no Master_Id. A blind create here
+                            # raised a unique-constraint error on every
+                            # re-sync of the same item, which is how the
+                            # batch above came to be poisoned - and the
+                            # item itself never updated.
+                            stock_item = StockItem.objects.filter(
+                                organization=organization,
+                                name__iexact=item_data["name"],
+                                company=company,
+                            ).first()
+                            if stock_item is None:
+                                stock_item = StockItem.objects.create(**item_data)
+                                created = True
+                            else:
+                                for field, value in item_data.items():
+                                    setattr(stock_item, field, value)
+                                stock_item.save()
+                                created = False
 
                         item_response = {
                             "id": str(stock_item.id),
@@ -189,11 +244,11 @@ class MasterAPIView(APIView):
                         }
                         (created_items if created else updated_items).append(item_response)
 
-                    except Exception as item_error:
-                        failed_items.append(
-                            {"index": i + 1, "name": entry.get("Name", "Unknown"), "error": str(item_error), "data": entry}
-                        )
-                        continue
+                except Exception as item_error:
+                    failed_items.append(
+                        {"index": i + 1, "name": entry.get("Name", "Unknown"), "error": str(item_error), "data": entry}
+                    )
+                    continue
 
             return {
                 "success": True,
