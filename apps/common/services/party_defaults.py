@@ -266,6 +266,16 @@ def recall_zoho_party_account(*, organization, party):
         )
         if row is None or not row.account_id:
             return None
+
+        # A head Zoho keeps for itself is never re-applied, even once it
+        # has been learned. The operator did not really choose it: they
+        # accepted what we pre-filled, and before this guard the same
+        # control account came back on every later bill for the party.
+        from apps.module.zoho.views.helpers import NEVER_AUTO_ASSIGNED
+
+        if (row.account.accountType or "") in NEVER_AUTO_ASSIGNED:
+            return None
+
         return SimpleNamespace(
             ledger=row.account, ledger_id=row.account_id, stock_item_id=None,
         )

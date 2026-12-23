@@ -389,6 +389,18 @@ def find_zoho_customer_ledger_enhanced(company_name, organization, customer_gst=
     )
 
 
+#: Heads this never assigns on its own. Zoho posts the control accounts
+#: itself and refuses them on a line, and a bank or cash head on a bill
+#: line is not what the operator meant either. An operator can still
+#: choose any of them by hand - this governs the automatic pick only.
+#: Rows synced before ``accountType`` was stored carry "", which matches
+#: nothing here and so is left selectable.
+NEVER_AUTO_ASSIGNED = (
+    "accounts_payable", "accounts_receivable",
+    "bank", "cash", "credit_card",
+)
+
+
 def find_appropriate_zoho_coa_ledger(organization, item_description, ledger_type="vendor"):
     """Find appropriate chart of accounts ledger based on item description.
 
@@ -396,7 +408,9 @@ def find_appropriate_zoho_coa_ledger(organization, item_description, ledger_type
     — the keyword mappings are combined so a single function covers all cases.
     """
     try:
-        all_coa = ZohoChartOfAccount.objects.filter(organization=organization)
+        all_coa = ZohoChartOfAccount.objects.filter(
+            organization=organization,
+        ).exclude(accountType__in=NEVER_AUTO_ASSIGNED)
         if not all_coa.exists():
             logger.warning(f"No Chart of Accounts found for organization {organization.id}")
             return None
@@ -422,14 +436,20 @@ def find_appropriate_zoho_coa_ledger(organization, item_description, ledger_type
             "fuel": ["fuel", "petrol", "diesel", "gas", "energy", "power"],
             "printing": ["printing", "photocopy"],
             "postage": ["postage", "courier"],
-            # Income categories (journal)
-            "sales": ["sales", "revenue", "income"],
-            "interest": ["interest income", "interest earned"],
-            # Asset / Liability (journal)
-            "cash": ["cash", "bank"],
-            "receivable": ["receivable", "debtors"],
-            "payable": ["payable", "creditors"],
         }
+
+        # Only a journal touches these. They used to be matched for every
+        # feed, so a purchase line described "payable to Acme" picked the
+        # creditors control account - which Zoho posts the bill's own
+        # credit side to and refuses on a line.
+        if ledger_type == "journal":
+            keyword_mappings.update({
+                "sales": ["sales", "revenue", "income"],
+                "interest": ["interest income", "interest earned"],
+                "cash": ["cash", "bank"],
+                "receivable": ["receivable", "debtors"],
+                "payable": ["payable", "creditors"],
+            })
 
         for _category, keywords in keyword_mappings.items():
             for kw in keywords:
@@ -455,7 +475,12 @@ def find_appropriate_zoho_coa_ledger(organization, item_description, ledger_type
                 .first()
             )
             if common:
-                coa = ZohoChartOfAccount.objects.filter(id=common["chart_of_accounts"], organization=organization).first()
+                # Same exclusion as above: once a control account has been
+                # posted to a few lines it would otherwise become "the
+                # most common" and keep being chosen.
+                coa = ZohoChartOfAccount.objects.filter(
+                    id=common["chart_of_accounts"], organization=organization,
+                ).exclude(accountType__in=NEVER_AUTO_ASSIGNED).first()
                 if coa:
                     logger.info(f"Using most common CoA: {coa.accountName}")
                     return coa
@@ -467,9 +492,22 @@ def find_appropriate_zoho_coa_ledger(organization, item_description, ledger_type
                 logger.info(f"Using default CoA: {fallback.accountName}")
                 return fallback
 
-        first = all_coa.first()
-        logger.warning(f"No specific match, using first available CoA: {first.accountName if first else 'None'}")
-        return first
+        # Deliberately no "first account in the table" last resort. There
+        # used to be one, and with no keyword match, no usage history and
+        # no head named expense or general, it assigned whatever Zoho had
+        # returned first - in a default chart, Accounts Payable. The bill
+        # then failed at sync with "Involved account types are not
+        # applicable", naming nothing, and the operator had never chosen
+        # the account that broke it.
+        #
+        # An empty field is the better failure: the line is ringed in the
+        # picker and the operator fills it in, which is the one thing a
+        # guess can never be relied on to do correctly.
+        logger.warning(
+            "No chart-of-accounts match for %r; leaving the line empty for "
+            "the operator to pick.", item_description,
+        )
+        return None
 
     except Exception as e:
         logger.error(f"Error finding appropriate CoA ledger: {str(e)}")
