@@ -96,8 +96,13 @@ def refresh_zoho_access_token(current_token):
     client_id = current_token.clientId
     client_secret = current_token.clientSecret
 
+    # `current_token` is the ZohoCredentials row. This read used to say
+    # `credentials`, a name that does not exist here, so every refresh
+    # raised NameError - and since all five bill feeds refresh through
+    # this function, a stale access token failed every Zoho sync with
+    # "Sync failed: name 'credentials' is not defined".
     url = (
-        f"{credentials.accounts_base}/oauth/v2/token?"
+        f"{current_token.accounts_base}/oauth/v2/token?"
         f"refresh_token={refresh_token}&client_id={client_id}"
         f"&client_secret={client_secret}&grant_type=refresh_token"
     )
