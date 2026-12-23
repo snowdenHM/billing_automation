@@ -171,7 +171,10 @@ class ZohoChartOfAccountSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ZohoChartOfAccount
-        fields = ["id", "organization", "accountId", "accountName", "created_at"]
+        fields = [
+            "id", "organization", "accountId", "accountName", "accountType",
+            "created_at",
+        ]
         read_only_fields = ["id", "created_at"]
 
 

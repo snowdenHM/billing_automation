@@ -81,6 +81,7 @@ from .bill_view_helpers import (
     zoho_bill_delete_base,
 )
 from .helpers import (
+    explain_account_type_refusal,
     find_zoho_customer_ledger_enhanced,
     get_zoho_credentials,
     refresh_zoho_access_token,
@@ -576,6 +577,11 @@ def sales_bill_sync_view(request, org_id, bill_id):
 
         response_json = response.json() if response.content else {}
         error_message = response_json.get("message", "Failed to send invoice to Zoho Books")
+        # Zoho names no account when it refuses one. Say which
+        # were sent, or the operator has nothing to go on.
+        error_message = explain_account_type_refusal(
+            organization, error_message, payload,
+        )
         logger.error("[SALES SYNC] Zoho API error %s: %s", response.status_code, error_message)
         record_activity(
             bill, BillActivity.Action.SYNC_FAILED,

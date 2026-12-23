@@ -2,6 +2,7 @@
 """
 Shared zoho helpers used by credentials, sync, vendor, expense, and journal views.
 """
+import json
 import logging
 from decimal import Decimal
 import os
@@ -616,3 +617,72 @@ def analyze_zoho_bill(file_content, file_extension, label="zoho"):
     except Exception as e:
         logger.error("%s bill analysis failed: %s", label.capitalize(), e)
         return {**_ANALYSIS_FALLBACK, "error": f"Analysis failed: {e}"}
+
+
+#: Zoho's wording when a chart-of-accounts head cannot be used on the
+#: voucher being posted. It names nothing, so on its own it leaves the
+#: operator rereading a bill with no idea which line to change.
+_ACCOUNT_TYPE_REFUSAL = "account types are not applicable"
+
+
+def _account_ids_in(payload):
+    """Every chart-of-accounts id anywhere in a bill payload.
+
+    Takes the dict or the JSON string, since the five feeds hold one or
+    the other at the point where Zoho's refusal is read.
+    """
+    if isinstance(payload, (str, bytes)):
+        try:
+            payload = json.loads(payload)
+        except (ValueError, TypeError):
+            return []
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key.endswith("account_id") and value:
+                    found.append(str(value))
+                else:
+                    walk(value)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                walk(item)
+
+    walk(payload)
+    return list(dict.fromkeys(found))
+
+
+def explain_account_type_refusal(organization, message, payload):
+    """Add the accounts and their types to Zoho's unhelpful refusal.
+
+    Zoho does not say which account it objected to, and the docs do not
+    document which types each voucher accepts - so we cannot filter the
+    picker in advance without guessing. What we can do is say what was
+    actually sent, which turns an unactionable message into one the
+    operator can act on.
+
+    Any other message is returned untouched.
+    """
+    if _ACCOUNT_TYPE_REFUSAL not in (message or "").lower():
+        return message
+
+    ids = _account_ids_in(payload)
+    if not ids:
+        return message
+
+    rows = ZohoChartOfAccount.objects.filter(
+        organization=organization, accountId__in=ids,
+    )
+    named = [
+        f"{row.accountName} ({row.accountType or 'type not synced yet'})"
+        for row in rows
+    ]
+    if not named:
+        return message
+
+    return (
+        f"{message} The accounts sent were: {', '.join(named)}. "
+        "Zoho will not accept one of these on this voucher — change the "
+        "line that uses it, then sync again."
+    )

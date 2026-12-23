@@ -125,7 +125,7 @@ def _zoho_matches(credentials, account_name):
     return matches, None
 
 
-def _upsert_local(organization, account_id, account_name):
+def _upsert_local(organization, account_id, account_name, account_type=""):
     """Record the new head locally so no re-sync is needed.
 
     Without this the operator would create the account and still have to
@@ -140,9 +140,11 @@ def _upsert_local(organization, account_id, account_name):
             organization=organization,
             accountId=account_id,
             accountName=account_name,
+            accountType=account_type,
         )
     row.accountName = account_name
-    row.save(update_fields=["accountName"])
+    row.accountType = account_type or row.accountType
+    row.save(update_fields=["accountName", "accountType"])
     return row
 
 
@@ -278,7 +280,8 @@ def zoho_account_create_view(request, org_id):
         }, status=status.HTTP_502_BAD_GATEWAY)
 
     created_name = (account.get("account_name") or account_name)[:100]
-    row = _upsert_local(organization, account_id, created_name)
+    created_type = account.get("account_type") or account_type
+    row = _upsert_local(organization, account_id, created_name, created_type[:50])
 
     bill = _bill_for_activity(
         organization, data.get("bill_module"), data.get("bill_id"),

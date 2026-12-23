@@ -44,6 +44,7 @@ from ..serializers.expense_bills import (
     ZohoExpenseBillMultipleUploadSerializer,
 )
 from .helpers import (
+    explain_account_type_refusal,
     zoho_api_base,
     get_zoho_credentials,
     refresh_zoho_access_token,
@@ -505,6 +506,11 @@ def expense_bill_sync_view(request, org_id, bill_id):
             else:
                 response_json = response.json() if response.content else {}
                 error_message = response_json.get("message", "Failed to send expense to Zoho")
+                # Zoho names no account when it refuses one. Say which
+                # were sent, or the operator has nothing to go on.
+                error_message = explain_account_type_refusal(
+                    organization, error_message, expense_data,
+                )
                 logger.error(f"[EXPENSE SYNC] Zoho API error {response.status_code}: {error_message}")
                 record_activity(
                     bill, BillActivity.Action.SYNC_FAILED,

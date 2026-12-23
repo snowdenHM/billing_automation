@@ -293,6 +293,13 @@ class ZohoChartOfAccount(BaseTeamModel):
     id = models.UUIDField(default=uuid.uuid4, unique=True, primary_key=True, editable=False)
     accountId = models.CharField(max_length=100)
     accountName = models.CharField(max_length=100)
+    # Zoho sends this with every account and the sync used to drop it, so
+    # the picker offered one flat list of every head in the books - bank,
+    # equity, receivables included. An operator could put an income head
+    # on a purchase line and only find out at sync time, when Zoho
+    # refused the whole bill with "Involved account types are not
+    # applicable" and named nothing. Blank on rows synced before this.
+    accountType = models.CharField(max_length=50, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

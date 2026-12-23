@@ -583,7 +583,10 @@ def chart_of_accounts_sync_view(request, org_id):
             created = _upsert_master(
                 ZohoChartOfAccount, organization,
                 {"accountId": account["account_id"]},
-                {"accountName": (account.get("account_name") or "")[:100]},
+                {
+                    "accountName": (account.get("account_name") or "")[:100],
+                    "accountType": (account.get("account_type") or "")[:50],
+                },
             )
             if created:
                 synced_count += 1
