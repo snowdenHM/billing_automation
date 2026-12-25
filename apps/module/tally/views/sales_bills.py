@@ -1966,7 +1966,14 @@ def update_analyzed_bill_data(analyzed_bill, analyzed_data, organization):
                             continue
 
                 except Exception as consolidate_error:
+                    # The old rows were deleted a few lines up. Swallowing
+                    # the failure committed that delete with nothing to
+                    # replace it: the operator was told the voucher saved
+                    # and reopened it with every line ledger blank. The
+                    # whole verify is one transaction, so raising here
+                    # rolls the delete back and the save fails visibly.
                     logger.error(f"Error processing consolidate_prod array: {consolidate_error}")
+                    raise
 
                 # Keep individual products intact since users might switch between layouts
                 existing_individual_products = analyzed_bill.products.all()

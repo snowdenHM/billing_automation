@@ -117,15 +117,37 @@ def find_tally_vendor_ledger(company_name, organization, vendor_gst=None,
         # wide search stays as the fallback it was meant to be: the
         # journal really does reference ledgers outside the vendor
         # group, and that still works.
-        if vendor_gst and vendor_gst.strip():
-            _gst = vendor_gst.strip()
+        _gst = (vendor_gst or '').strip()
+
+        # The buyer's own GSTIN is not the party's. Extraction reads it
+        # off the "Billed to" block whenever the seller printed only a
+        # PAN, and the search below then lands on whichever ledger
+        # carries it.
+        own_gst = (getattr(organization, 'gst_number', '') or '').strip()
+        if _gst and own_gst and own_gst.casefold() == _gst.casefold():
+            logger.info("Ignoring the organisation's own GSTIN as a party match")
+            _gst = ''
+
+        if _gst:
             gst_match = vendor_ledgers.filter(gst_in__iexact=_gst).first()
             if gst_match is None and gst_search_scope != 'parents':
-                gst_match = (
-                    Ledger.objects
-                    .filter(organization=organization, gst_in__iexact=_gst)
-                    .first()
+                wide = Ledger.objects.filter(
+                    organization=organization, gst_in__iexact=_gst,
                 )
+                # Outside the party's own group is allowed — a journal
+                # really does touch other ledgers — but never the other
+                # side's group. A Sundry Debtor did not issue a purchase
+                # invoice, and crossing over posts the voucher against
+                # the wrong party.
+                opposite_field = (
+                    'customer_parents' if party_parents_field == 'vendor_parents'
+                    else 'vendor_parents'
+                )
+                if tally_config:
+                    opposite_parents = getattr(tally_config, opposite_field).all()
+                    if opposite_parents.exists():
+                        wide = wide.exclude(parent__in=opposite_parents)
+                gst_match = wide.first()
                 if gst_match:
                     logger.info(
                         "GST matched outside the %s group: ledger %s",
@@ -139,7 +161,7 @@ def find_tally_vendor_ledger(company_name, organization, vendor_gst=None,
         # business: when both the bill and the ledger carry a valid GSTIN,
         # their PAN part (chars 3-12) must agree. Same PAN / other state
         # (multi-state vendor) is still fine; ledgers without GSTIN too.
-        bill_pan = _gstin_pan(vendor_gst)
+        bill_pan = _gstin_pan(_gst)
 
         def _pan_conflict(ledger):
             ledger_pan = _gstin_pan(ledger.gst_in)

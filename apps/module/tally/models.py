@@ -1461,6 +1461,16 @@ class TallyExpenseAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
         ),
     )
 
+    lines_include_gst = models.BooleanField(
+        default=False,
+        verbose_name="Line amounts include GST",
+        help_text=(
+            "ON: the printed line amounts already hold their GST (MRP "
+            "pricing on a retail or pharmacy bill), so the taxable value "
+            "is lower than the amount. OFF: GST is added on top."
+        ),
+    )
+
     gst_type = models.CharField(max_length=20, choices=GSTType.choices, default=GSTType.UNKNOWN)
 
     total = models.DecimalField(max_digits=12, decimal_places=2, blank=True, null=True, default=Decimal("0"))

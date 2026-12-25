@@ -1551,7 +1551,14 @@ def update_analyzed_receipt_bill_data(analyzed_bill, analyzed_data, organization
                         logger.warning("No individual products found to preserve")
                         
                 except Exception as consolidate_error:
+                    # The old rows were deleted a few lines up. Swallowing
+                    # the failure committed that delete with nothing to
+                    # replace it: the operator was told the voucher saved
+                    # and reopened it with every line ledger blank. The
+                    # whole verify is one transaction, so raising here
+                    # rolls the delete back and the save fails visibly.
                     logger.error(f"Error processing consolidate_prod array: {consolidate_error}")
+                    raise
                     
             else:
                 logger.warning("Consolidate=true but no consolidate_prod array found in payload")

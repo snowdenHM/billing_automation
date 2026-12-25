@@ -402,6 +402,17 @@ class BaseBillDetailSerializer(serializers.ModelSerializer):
     analyzed_bill_model = None  # Override in subclass
     analyzed_bill_serializer = None  # Override in subclass
 
+    # The list told the operator a voucher was a duplicate, or not this
+    # organisation's; the detail page - the one screen where they act on
+    # it - could not see either. Same computation as the list, reused
+    # rather than copied so the two can never disagree.
+    bill_belong_your_org = serializers.SerializerMethodField()
+    description = serializers.SerializerMethodField()
+
+    get_bill_belong_your_org = BaseTallyBillSerializer.get_bill_belong_your_org
+    get_description = BaseTallyBillSerializer.get_description
+    _validate_ownership = staticmethod(BaseTallyBillSerializer._validate_ownership)
+
     # Explicit FK declarations — bypass DRF's ModelSerializer auto-field
     # introspection for FK/relational fields, which triggers a
     # "TypeError: cannot unpack non-iterable ForeignKey object" on
@@ -465,12 +476,16 @@ class BaseBillDetailSerializer(serializers.ModelSerializer):
         'organization_name', 'tally_synced', 'tally_sync_message',
         'created_at', 'updated_at', 'analyzed_bill', 'next_bill',
         'previous_bill', 'suggestions',
+        'is_duplicate', 'duplicate_description', 'duplicate_score',
+        'duplicate_matched_bills', 'bill_belong_your_org', 'description',
     ]
 
     base_read_only_fields = [
         'id', 'created_at', 'updated_at', 'uploaded_by_username',
         'organization_name', 'analyzed_bill', 'next_bill', 'previous_bill',
-        'suggestions',
+        'suggestions', 'is_duplicate', 'duplicate_description',
+        'duplicate_score', 'duplicate_matched_bills',
+        'bill_belong_your_org', 'description',
     ]
 
     def get_analyzed_bill(self, obj):

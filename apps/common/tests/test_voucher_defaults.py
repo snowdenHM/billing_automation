@@ -37,12 +37,9 @@ ANALYSED_BILL_MODELS = (
     TallyReceiptAnalyzedBill,
 )
 
-#: The vouchers that carry ``lines_include_gst``. The journal entry
-#: does not; see the test below.
-INCLUSIVE_GST_MODELS = (
-    TallyVendorAnalyzedBill, TallySalesAnalyzedBill,
-    TallyPaymentAnalyzedBill, TallyReceiptAnalyzedBill,
-)
+#: Every voucher now carries ``lines_include_gst``. The journal entry
+#: was the last one without it; the client asked for it on 2026-12-25.
+INCLUSIVE_GST_MODELS = ANALYSED_BILL_MODELS
 
 
 class VoucherDefaultsTests(TestCase):
@@ -95,15 +92,8 @@ class VoucherDefaultsTests(TestCase):
         )
 
     # -- inclusive GST --------------------------------------------------
-    def test_the_asked_for_vouchers_can_hold_inclusive_lines(self):
-        """Purchase, sales, receipt and payment.
-
-        The journal voucher does not carry the flag. The correction
-        named the receipt and the payment, and adding a column plus a
-        toggle to a voucher nobody asked about is a change to make
-        deliberately rather than for symmetry — so it is recorded here
-        instead of quietly done.
-        """
+    def test_every_voucher_can_hold_inclusive_lines(self):
+        """Purchase, sales, receipt, payment and the journal entry."""
         for model in INCLUSIVE_GST_MODELS:
             with self.subTest(model=model.__name__):
                 bill = model.objects.create(organization=self.org)
@@ -116,11 +106,31 @@ class VoucherDefaultsTests(TestCase):
                 bill.refresh_from_db()
                 self.assertTrue(bill.lines_include_gst)
 
-    def test_the_journal_voucher_has_no_inclusive_flag(self):
-        """Pinned so the gap is a decision, not a surprise."""
-        self.assertFalse(
-            hasattr(TallyExpenseAnalyzedBill(), "lines_include_gst"),
-            "the journal voucher gained lines_include_gst — give it the "
-            "toggle and the balance handling too, or the column is "
-            "another setting nothing reads",
+    def test_the_journal_entry_stores_the_flag_the_page_sends(self):
+        """The toggle is only real if the update path reads the key."""
+        from apps.module.tally.views.expense_bills import (
+            update_analyzed_expense_bill_data,
         )
+
+        bill = TallyExpenseAnalyzedBill.objects.create(organization=self.org)
+        update_analyzed_expense_bill_data(
+            bill, {"lines_include_gst": True}, self.org,
+        )
+        bill.refresh_from_db()
+        self.assertTrue(
+            bill.lines_include_gst,
+            "the journal entry dropped the inclusive-GST flag on save",
+        )
+
+    def test_the_journal_entry_keeps_the_flag_when_the_key_is_absent(self):
+        """A client that does not send it must not switch it off."""
+        from apps.module.tally.views.expense_bills import (
+            update_analyzed_expense_bill_data,
+        )
+
+        bill = TallyExpenseAnalyzedBill.objects.create(
+            organization=self.org, lines_include_gst=True,
+        )
+        update_analyzed_expense_bill_data(bill, {"note": "x"}, self.org)
+        bill.refresh_from_db()
+        self.assertTrue(bill.lines_include_gst)

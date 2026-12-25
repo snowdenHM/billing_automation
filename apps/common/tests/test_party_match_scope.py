@@ -121,3 +121,89 @@ class PartyMatchScopeTests(TestCase):
         self.assertIsNone(
             found, "a scoped purchase lookup reached a bank ledger",
         )
+
+
+class BuyerGstinIsNotThePartyTests(TestCase):
+    """Reported 2026-12-25: a journal entry picked the customer's GSTIN.
+
+    Indian invoices from a proprietor often print only a PAN for the
+    seller while the buyer's GSTIN sits in the "Details of Receiver"
+    block. Extraction then returns the buyer's number as the vendor's,
+    and the wide GSTIN search the journal uses lands on whatever ledger
+    carries it - a customer, or the organisation's own.
+    """
+
+    OWN_GSTIN = "07AAACH1234R1ZX"
+    CUSTOMER_GSTIN = "06AATCA9640R1ZR"
+
+    @classmethod
+    def setUpTestData(cls):
+        owner = User.objects.create_user(
+            email="buyer@gstin.test", password="x-test-pass-123",
+        )
+        cls.org = Organization.objects.create(
+            name="Buyer Org", owner=owner, created_by=owner,
+            gst_number=cls.OWN_GSTIN,
+        )
+        cls.creditors = ParentLedger.objects.create(
+            organization=cls.org, parent="Sundry Creditors",
+        )
+        cls.debtors = ParentLedger.objects.create(
+            organization=cls.org, parent="Sundry Debtors",
+        )
+        cls.customer = Ledger.objects.create(
+            organization=cls.org, name="ASM Facility Management Services Pvt Ltd",
+            parent=cls.debtors, gst_in=cls.CUSTOMER_GSTIN,
+        )
+        cls.vendor = Ledger.objects.create(
+            organization=cls.org, name="MANISH BANSAL",
+            parent=cls.creditors, gst_in="",
+        )
+        # Carries the organisation's own number, as a "self" ledger does.
+        cls.own = Ledger.objects.create(
+            organization=cls.org, name="HostBooks Limited",
+            parent=cls.debtors, gst_in=cls.OWN_GSTIN,
+        )
+        cfg = TallyConfig.objects.create(organization=cls.org)
+        cfg.vendor_parents.set([cls.creditors])
+        cfg.customer_parents.set([cls.debtors])
+
+    def _journal_match(self, name, gst):
+        return find_tally_vendor_ledger(
+            name, self.org, vendor_gst=gst,
+            use_config_threshold=True, gst_search_scope="all",
+            fallback_all_ledgers=True,
+        )
+
+    def test_the_customers_gstin_never_reaches_the_customer_ledger(self):
+        found = self._journal_match("MANISH BANSAL", self.CUSTOMER_GSTIN)
+        self.assertNotEqual(
+            found, self.customer,
+            "a purchase was matched to a Sundry Debtor by GSTIN",
+        )
+        self.assertEqual(found, self.vendor, "the named vendor was not found")
+
+    def test_our_own_gstin_is_not_treated_as_the_partys(self):
+        found = self._journal_match("MANISH BANSAL", self.OWN_GSTIN)
+        self.assertEqual(found, self.vendor)
+
+    def test_our_own_gstin_does_not_block_a_name_match_on_pan(self):
+        """The PAN guard must read the cleaned GSTIN, not the raw one."""
+        priced = Ledger.objects.create(
+            organization=self.org, name="VISION GRAPHICS",
+            parent=self.creditors, gst_in="07AAGPM4911N1ZG",
+        )
+        found = self._journal_match("VISION GRAPHICS", self.OWN_GSTIN)
+        self.assertEqual(
+            found, priced,
+            "our own GSTIN's PAN was compared against the ledger's and "
+            "excluded a correctly named vendor",
+        )
+
+    def test_a_genuine_vendor_gstin_still_matches(self):
+        Ledger.objects.create(
+            organization=self.org, name="SOME OTHER NAME",
+            parent=self.creditors, gst_in="09AAACS1111R1ZQ",
+        )
+        found = self._journal_match("not a name we hold", "09AAACS1111R1ZQ")
+        self.assertEqual(found.gst_in, "09AAACS1111R1ZQ")

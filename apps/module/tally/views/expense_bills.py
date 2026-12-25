@@ -1226,6 +1226,11 @@ def update_analyzed_expense_bill_data(analyzed_bill, analyzed_data, organization
         if 'is_reverse_charge' in analyzed_data:
             analyzed_bill.is_reverse_charge = bool(analyzed_data.get('is_reverse_charge'))
 
+        if 'lines_include_gst' in analyzed_data:
+            analyzed_bill.lines_include_gst = bool(
+                analyzed_data.get('lines_include_gst')
+            )
+
         # ------------------------------------------------------------------
         # Multi-rate GST lines — replaces the single bill-level CGST/SGST/IGST
         # values. The frontend now sends ``analyzed_data.gst_lines`` as an
@@ -1426,7 +1431,14 @@ def update_analyzed_expense_bill_data(analyzed_bill, analyzed_data, organization
                         logger.warning("No individual products found to preserve")
                         
                 except Exception as consolidate_error:
+                    # The old rows were deleted a few lines up. Swallowing
+                    # the failure committed that delete with nothing to
+                    # replace it: the operator was told the voucher saved
+                    # and reopened it with every line ledger blank. The
+                    # whole verify is one transaction, so raising here
+                    # rolls the delete back and the save fails visibly.
                     logger.error(f"Error processing consolidate_prod array: {consolidate_error}")
+                    raise
                     
             else:
                 logger.warning("Consolidate=true but no consolidate_prod array found in payload")
