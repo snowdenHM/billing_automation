@@ -25,10 +25,12 @@ from .parser import Gst2AParseError, parse_gstr2a
 from apps.common.services.cross_posting import bank_duplicate_notes
 from .serializers import (
     Gst2AImportSerializer,
+    Gst2ARowIdsSerializer,
     Gst2ARowSerializer,
     Gst2AUploadSerializer,
 )
 from .services import create_vouchers, file_hash, store_invoices, update_row
+from .sync import check_invoices, queue_invoices, reopen_invoices
 from .validators import validate_gst2a_extension, validate_gst2a_size
 
 logger = logging.getLogger(__name__)
@@ -40,7 +42,7 @@ def _rows_queryset(organization):
         .filter(organization=organization)
         .select_related(
             "vendor_ledger", "expense_ledger", "igst_ledger", "cgst_ledger",
-            "sgst_ledger", "expense_bill", "vendor_bill", "payment_bill",
+            "sgst_ledger", "payment_ledger", "expense_bill", "vendor_bill", "payment_bill",
             "source_import",
         )
     )
@@ -245,7 +247,7 @@ def gst2a_row_update(request, org_id, row_id):
     # Ledger ids must belong to this organisation — the serializer only
     # knows they are Ledger rows.
     from apps.module.tally.models import Ledger
-    for field in ("vendor_ledger", "expense_ledger", "igst_ledger", "cgst_ledger", "sgst_ledger"):
+    for field in ("vendor_ledger", "expense_ledger", "igst_ledger", "cgst_ledger", "sgst_ledger", "payment_ledger"):
         ledger = serializer.validated_data.get(field)
         if ledger and not Ledger.objects.filter(
             pk=ledger.pk, organization=organization,
@@ -307,3 +309,56 @@ def gst2a_create_journal_entries(request, org_id):
         status.HTTP_201_CREATED if result["created"] else status.HTTP_400_BAD_REQUEST
     )
     return Response(result, status=http_status)
+
+
+def _selected_rows(request, org_id):
+    """The workspace and the row ids a bulk action was sent."""
+    organization = get_organization_from_request(request, org_id)
+    serializer = Gst2ARowIdsSerializer(data=request.data)
+    serializer.is_valid(raise_exception=True)
+    return organization, serializer.validated_data["row_ids"]
+
+
+@extend_schema(
+    summary="Check GSTR-2A invoices before syncing",
+    description="Runs the sync gate on the selected invoices, without queueing.",
+    request=Gst2ARowIdsSerializer,
+    tags=["GST 2A"],
+)
+@requires(roles.EDIT_BILLS)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated, HasOrgPermission])
+def gst2a_rows_save(request, org_id):
+    organization, row_ids = _selected_rows(request, org_id)
+    ready, blocked = check_invoices(organization, row_ids)
+    return Response({"saved": ready, "blocked": blocked})
+
+
+@extend_schema(
+    summary="Queue GSTR-2A invoices for Tally",
+    description="Creates the vouchers still missing and queues them all.",
+    request=Gst2ARowIdsSerializer,
+    tags=["GST 2A"],
+)
+@requires(roles.SYNC_BILLS)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated, HasOrgPermission])
+def gst2a_rows_sync(request, org_id):
+    organization, row_ids = _selected_rows(request, org_id)
+    queued, blocked = queue_invoices(organization, row_ids, request.user)
+    return Response({"queued": queued, "blocked": blocked})
+
+
+@extend_schema(
+    summary="Move GSTR-2A invoices back to Draft",
+    description="Removes vouchers Tally has not confirmed, so the rows can be edited.",
+    request=Gst2ARowIdsSerializer,
+    tags=["GST 2A"],
+)
+@requires(roles.SYNC_BILLS)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated, HasOrgPermission])
+def gst2a_rows_unqueue(request, org_id):
+    organization, row_ids = _selected_rows(request, org_id)
+    reopened, blocked = reopen_invoices(organization, row_ids, request.user)
+    return Response({"unqueued": reopened, "blocked": blocked})

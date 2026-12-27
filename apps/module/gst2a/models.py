@@ -149,8 +149,8 @@ class Gst2ARow(models.Model):
         related_name="gst2a_sgst_rows",
     )
 
-    # Both belong to the invoice, not to the rate line: its rows make one
-    # voucher, so they are always written to all of them together.
+    # These three belong to the invoice, not to the rate line: its rows make
+    # one voucher, so they are always written to all of them together.
     voucher_type = models.CharField(
         max_length=10, choices=VoucherType.choices, default=VoucherType.JOURNAL,
     )
@@ -158,6 +158,12 @@ class Gst2ARow(models.Model):
         null=True, blank=True,
         help_text="Date the voucher posts under in Tally. Blank means the "
                   "day it is synced, as on every other voucher.",
+    )
+
+    payment_ledger = models.ForeignKey(
+        "tally.Ledger", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="gst2a_payment_rows",
+        help_text="Bank or cash account a Payment voucher is paid from.",
     )
 
     # The voucher this row became. One of the three, by voucher type.
@@ -200,3 +206,19 @@ class Gst2ARow(models.Model):
     def bill(self):
         """The voucher this row became, or ``None`` while it is pending."""
         return self.expense_bill or self.vendor_bill or self.payment_bill
+
+    @property
+    def sync_state(self) -> str:
+        """Where the invoice stands on its way to Tally.
+
+        Draft (no voucher yet), then the voucher's own Analysed and
+        Verified, then Queued until Tally confirms it, then Synced.
+        """
+        bill = self.bill
+        if bill is None:
+            return "Draft"
+        if bill.is_deleted:
+            return "In Trash"
+        if bill.tally_synced:
+            return "Synced"
+        return "Queued" if bill.status == bill.BillStatus.SYNCED else bill.status

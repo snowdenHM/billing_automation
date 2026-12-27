@@ -404,6 +404,8 @@ def move_tally_bills_between_modules_view(request, org_id):
                     },
                 )
 
+                from apps.module.gst2a.services import follow_moved_bill
+                follow_moved_bill(source_bill, new_bill)
                 source_bill.delete()
 
                 # Track successful move

@@ -34,6 +34,9 @@ from .models import Gst2AImport, Gst2ARow
 
 logger = logging.getLogger(__name__)
 
+#: Set once per invoice, whichever of its rate lines they are edited on.
+INVOICE_FIELDS = ("voucher_type", "voucher_date", "payment_ledger")
+
 ZERO = Decimal("0.00")
 LINE_LABEL = "Taxable value @ {rate}"
 NOTE = "Imported from GSTR-2A"
@@ -163,8 +166,8 @@ def _fits_voucher_type(organization, ledger, voucher_type):
 def update_row(row, changes):
     """Apply the operator's edits to a pending row.
 
-    Voucher type and date are the invoice's, so they go to every pending
-    rate line of it. The line ledger follows the supplier and the voucher
+    Voucher type, date and bank ledger are the invoice's, so they go to
+    every pending rate line of it. The line ledger follows the supplier and the voucher
     type unless this same edit sets it.
     """
     organization = row.organization
@@ -179,7 +182,7 @@ def update_row(row, changes):
             row.expense_ledger = rule_ledger(organization, row.vendor_ledger)
     row.save()
 
-    invoice = {f: changes[f] for f in ("voucher_type", "voucher_date") if f in changes}
+    invoice = {f: changes[f] for f in INVOICE_FIELDS if f in changes}
     if not invoice:
         return
     lines = Gst2ARow.objects.pending().filter(
@@ -217,7 +220,7 @@ def store_invoices(import_obj, parsed):
         choices = (
             Gst2ARow.objects.pending()
             .filter(organization=organization, invoice_key=invoice["invoice_key"])
-            .values("voucher_type", "voucher_date").first()
+            .values("voucher_type", "voucher_date", "payment_ledger_id").first()
         ) or {}
         for line in invoice["lines"]:
             existing = Gst2ARow.objects.filter(
@@ -462,6 +465,7 @@ def _create_payment(bill, rows, organization):
     analyzed_bill = process_existing_payment_analysis_data(
         bill, bill.analysed_data, organization,
     )
+    analyzed_bill.payment_mode = rows[0].payment_ledger
     _apply_to_ledger_voucher(analyzed_bill, rows, TallyPaymentGstLine, "payment_bill")
     return analyzed_bill
 
@@ -482,6 +486,22 @@ _FEEDS = {
     Gst2ARow.VoucherType.PAYMENT: (TallyPaymentBill, _create_payment, "payment_bill"),
     Gst2ARow.VoucherType.JOURNAL: (TallyExpenseBill, _create_journal, "expense_bill"),
 }
+
+
+def follow_moved_bill(old_bill, new_bill):
+    """Point the 2A rows at the voucher their bill was moved into.
+
+    Without it they read as not posted, and the invoice can be posted
+    twice. Sales and Receipt have no 2A link, so those rows are let go.
+    """
+    links = {model: (link, kind) for kind, (model, _, link) in _FEEDS.items()}
+    if type(old_bill) not in links or type(new_bill) not in links:
+        return
+    old_link, _ = links[type(old_bill)]
+    new_link, voucher_type = links[type(new_bill)]
+    Gst2ARow.objects.filter(**{old_link: old_bill}).update(
+        **{old_link: None, new_link: new_bill, "voucher_type": voucher_type},
+    )
 
 
 def create_vouchers(organization, rows, user=None):
