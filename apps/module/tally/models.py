@@ -1701,6 +1701,30 @@ class TallyVendorConsolidatedProduct(BaseOrgModel):
     )
 
     # 📊 Metadata fields
+    # What the operator typed or picked on this row. The individual lines
+    # have always kept these; without them here, saving a consolidated
+    # voucher handed the row back with each one blank.
+    unit = models.CharField(max_length=24, blank=True, default="")
+    hsn = models.CharField(
+        max_length=16, blank=True, default="", verbose_name="HSN/SAC",
+    )
+    discount = models.DecimalField(
+        max_digits=50, decimal_places=2, blank=True, null=True,
+        default=Decimal("0"), verbose_name="Line discount",
+    )
+    cgst_ledger = models.ForeignKey(
+        Ledger, on_delete=models.SET_NULL, blank=True, null=True,
+        related_name="cgst_tally_vendor_consolidated",
+    )
+    sgst_ledger = models.ForeignKey(
+        Ledger, on_delete=models.SET_NULL, blank=True, null=True,
+        related_name="sgst_tally_vendor_consolidated",
+    )
+    igst_ledger = models.ForeignKey(
+        Ledger, on_delete=models.SET_NULL, blank=True, null=True,
+        related_name="igst_tally_vendor_consolidated",
+    )
+
     original_items_count = models.IntegerField(
         default=0,
         help_text="Number of original line items that were consolidated"
@@ -2935,6 +2959,30 @@ class TallySalesConsolidatedProduct(BaseOrgModel):
     igst = models.DecimalField(max_digits=50, decimal_places=2, blank=True, null=True, default=Decimal("0"))
     cgst = models.DecimalField(max_digits=50, decimal_places=2, blank=True, null=True, default=Decimal("0"))
     sgst = models.DecimalField(max_digits=50, decimal_places=2, blank=True, null=True, default=Decimal("0"))
+
+    # What the operator typed or picked on this row. The individual lines
+    # have always kept these; without them here, saving a consolidated
+    # voucher handed the row back with each one blank.
+    unit = models.CharField(max_length=24, blank=True, default="")
+    hsn = models.CharField(
+        max_length=16, blank=True, default="", verbose_name="HSN/SAC",
+    )
+    discount = models.DecimalField(
+        max_digits=50, decimal_places=2, blank=True, null=True,
+        default=Decimal("0"), verbose_name="Line discount",
+    )
+    cgst_ledger = models.ForeignKey(
+        Ledger, on_delete=models.SET_NULL, blank=True, null=True,
+        related_name="cgst_tally_sales_consolidated",
+    )
+    sgst_ledger = models.ForeignKey(
+        Ledger, on_delete=models.SET_NULL, blank=True, null=True,
+        related_name="sgst_tally_sales_consolidated",
+    )
+    igst_ledger = models.ForeignKey(
+        Ledger, on_delete=models.SET_NULL, blank=True, null=True,
+        related_name="igst_tally_sales_consolidated",
+    )
 
     original_items_count = models.IntegerField(
         default=0, help_text="How many individual lines were rolled into this one.",

@@ -51,6 +51,7 @@ from apps.common.services.duplicate_detection import check_duplicate_bill, updat
 from apps.common.services.pdf_processing import split_pdf_to_bills
 from apps.common.services.bill_analysis import analyze_bill_file, get_expense_bill_prompt
 from apps.organizations.models import Organization
+from .helpers import ledger_by_id
 from ..models import (
     TallyExpenseBill,
     TallyExpenseAnalyzedBill,
@@ -1378,10 +1379,13 @@ def update_analyzed_expense_bill_data(analyzed_bill, analyzed_data, organization
                         # Case-insensitive blank-sentinel guard mirrors
                         # vendor_bills.py — prevents user typing
                         # "no coa ledger" from creating a bogus ledger.
-                        chart_ledger = None
+                        #
+                        # The picked ledger's id wins; the name is for older clients.
+                        chart_ledger = ledger_by_id(
+                            consolidated_data.get('chart_of_accounts_id'), organization)
                         chart_ledger_identifier = (consolidated_data.get('chart_of_accounts') or "").strip() if isinstance(consolidated_data.get('chart_of_accounts'), str) else consolidated_data.get('chart_of_accounts')
                         _cid_str = str(chart_ledger_identifier or "").strip().lower()
-                        if chart_ledger_identifier and _cid_str not in {"", "no coa ledger", "no tax ledger", "none", "null"}:
+                        if chart_ledger is None and chart_ledger_identifier and _cid_str not in {"", "no coa ledger", "no tax ledger", "none", "null"}:
                             try:
                                 # Check if it's a UUID (ledger ID)
                                 import uuid

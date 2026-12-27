@@ -61,7 +61,9 @@ from apps.common.services.duplicate_detection import check_duplicate_bill, updat
 from apps.common.services.pdf_processing import split_pdf_to_bills
 from apps.common.services.bill_analysis import analyze_bill_file, get_vendor_bill_prompt
 from apps.organizations.models import Organization
-from .helpers import read_line_amounts
+from .helpers import (
+    consolidated_line_extras, ledger_by_id, read_line_amounts,
+)
 from ..models import (
     TallyVendorBill,
     TallyVendorAnalyzedBill,
@@ -1875,11 +1877,14 @@ def update_analyzed_bill_data(analyzed_bill, analyzed_data, organization):
 
                         try:
                             # Find or create tax ledger with better logging
-                            tax_ledger = None
+                            tax_ledger = ledger_by_id(
+                                consolidated_product_data.get('tax_ledger_id'), organization)
                             tax_ledger_name = consolidated_product_data.get('tax_ledger')
                             logger.info(f"Processing tax_ledger: '{tax_ledger_name}' for item {idx + 1}")
 
-                            if tax_ledger_name and tax_ledger_name not in [None, '', 'No Tax Ledger']:
+                            if tax_ledger is not None:
+                                logger.info(f"Using picked tax ledger: {tax_ledger.name} (ID: {tax_ledger.id})")
+                            elif tax_ledger_name and tax_ledger_name not in [None, '', 'No Tax Ledger']:
                                 tax_ledger = find_or_create_tax_ledger(tax_ledger_name, 'purchase', organization)
                                 if tax_ledger:
                                     logger.info(f"Found/created tax ledger: {tax_ledger.name} (ID: {tax_ledger.id})")
@@ -1907,7 +1912,8 @@ def update_analyzed_bill_data(analyzed_bill, analyzed_data, organization):
                                 cgst=safe_float_convert(consolidated_product_data.get('cgst'), 0.0),
                                 sgst=safe_float_convert(consolidated_product_data.get('sgst'), 0.0),
                                 original_items_count=consolidated_product_data.get('original_items_count', 1),
-                                consolidation_notes='Created from frontend verification'
+                                consolidation_notes='Created from frontend verification',
+                                **consolidated_line_extras(consolidated_product_data, organization),
                             )
 
                             # Log the saved tax ledger info
@@ -1928,7 +1934,9 @@ def update_analyzed_bill_data(analyzed_bill, analyzed_data, organization):
 
                         except Exception as consolidate_item_error:
                             logger.error(f"Error creating consolidated product {idx + 1}: {consolidate_item_error}")
-                            continue
+                            # Skipping the row saved the voucher without it. Fail the
+                            # whole save instead, which keeps the stored rows.
+                            raise
 
                 except Exception as consolidate_error:
                     # The old rows were deleted a few lines up. Swallowing
@@ -1970,11 +1978,12 @@ def update_analyzed_bill_data(analyzed_bill, analyzed_data, organization):
                         # Process consolidated product from products array fallback
                         try:
                             # Find or create tax ledger with logging
-                            tax_ledger = None
+                            tax_ledger = ledger_by_id(
+                                consolidated_product_from_payload.get('tax_ledger_id'), organization)
                             tax_ledger_name = consolidated_product_from_payload.get('tax_ledger')
                             logger.info(f"Processing fallback tax_ledger: '{tax_ledger_name}'")
 
-                            if tax_ledger_name and tax_ledger_name not in [None, '', "No Tax Ledger"]:
+                            if tax_ledger is None and tax_ledger_name and tax_ledger_name not in [None, '', "No Tax Ledger"]:
                                 tax_ledger = find_or_create_tax_ledger(tax_ledger_name, 'purchase', organization)
                                 if tax_ledger:
                                     logger.info(f"Found/created tax ledger for fallback: {tax_ledger.name} (ID: {tax_ledger.id})")
@@ -1996,7 +2005,8 @@ def update_analyzed_bill_data(analyzed_bill, analyzed_data, organization):
                                 'cgst': safe_float_convert(consolidated_product_from_payload.get('cgst'), 0.0),
                                 'sgst': safe_float_convert(consolidated_product_from_payload.get('sgst'), 0.0),
                                 'original_items_count': consolidated_product_from_payload.get('original_items_count', 1),
-                                'consolidation_notes': "Updated via verification (fallback from products array)"
+                                'consolidation_notes': "Updated via verification (fallback from products array)",
+                                **consolidated_line_extras(consolidated_product_from_payload, organization),
                             }
 
                             # Create new consolidated product (since we allow multiple now)

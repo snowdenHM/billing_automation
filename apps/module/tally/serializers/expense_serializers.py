@@ -72,6 +72,7 @@ class TallyExpenseAnalyzedBillSerializer(serializers.ModelSerializer):
                 'id': str(consolidated_product.id),
                 'item_details': consolidated_product.item_details,
                 'chart_of_accounts': str(consolidated_product.chart_of_accounts.name) if consolidated_product.chart_of_accounts else "No COA Ledger",
+                'chart_of_accounts_id': str(consolidated_product.chart_of_accounts_id) if consolidated_product.chart_of_accounts_id else None,
                 'amount': float(consolidated_product.amount or 0),
                 'debit_or_credit': consolidated_product.debit_or_credit or "debit",
                 'original_entries_count': consolidated_product.original_entries_count or 0,

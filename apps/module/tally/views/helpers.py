@@ -5,13 +5,14 @@ Kept here to avoid circular imports between view modules.
 """
 import logging
 import re
+from decimal import Decimal
 
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 
 from apps.common.permissions import OrganizationAPIKeyOrBearerToken  # noqa: F401 – re-exported
 from apps.common.utils import normalize_company_name, calculate_string_similarity
-from apps.common.converters import safe_float_convert, safe_int_convert
+from apps.common.converters import safe_decimal, safe_float_convert, safe_int_convert
 
 logger = logging.getLogger(__name__)
 
@@ -581,6 +582,44 @@ def find_or_create_tally_vendor_ledger(vendor_name, vendor_data, organization,
     except Exception as e:
         logger.error(f"Error finding/creating vendor ledger: {str(e)}")
         return None
+
+
+def ledger_by_id(ledger_id, organization):
+    """The organisation's ledger with this id, or None.
+
+    The verify screens send the id of the ledger that was picked. A name
+    is not enough: Tally groups can each hold a ledger of the same name,
+    and a lookup by name returns whichever comes first — often one the
+    screen's dropdown does not list, so the pick came back blank.
+    """
+    from django.core.exceptions import ValidationError
+
+    from ..models import Ledger
+
+    if not ledger_id:
+        return None
+    try:
+        return Ledger.objects.filter(
+            id=ledger_id, organization=organization,
+        ).first()
+    except (ValueError, TypeError, ValidationError):
+        return None
+
+
+def consolidated_line_extras(row, organization):
+    """The typed and picked fields of one consolidated invoice row.
+
+    Cleaned the same way as on an individual line: a discount is kept as a
+    magnitude, and a ledger must belong to the organisation.
+    """
+    return {
+        "unit": str(row.get("unit") or "")[:24],
+        "hsn": str(row.get("hsn") or "")[:16],
+        "discount": abs(safe_decimal(row.get("discount"), Decimal("0"))),
+        "cgst_ledger": ledger_by_id(row.get("cgst_ledger"), organization),
+        "sgst_ledger": ledger_by_id(row.get("sgst_ledger"), organization),
+        "igst_ledger": ledger_by_id(row.get("igst_ledger"), organization),
+    }
 
 
 # ============================================================================

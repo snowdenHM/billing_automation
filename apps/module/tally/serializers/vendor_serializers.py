@@ -119,6 +119,10 @@ class TallyVendorAnalyzedBillSerializer(serializers.ModelSerializer):
                 'item_name': consolidated_product.item_name,
                 'item_details': consolidated_product.item_details,
                 'tax_ledger': str(consolidated_product.taxes.name) if consolidated_product.taxes else "No Tax Ledger",
+                # The ledger itself. The name alone can match a ledger of
+                # the same name in another group.
+                'tax_ledger_id': str(consolidated_product.taxes_id) if consolidated_product.taxes_id else None,
+                'taxes': str(consolidated_product.taxes_id) if consolidated_product.taxes_id else None,
                 'price': float(consolidated_product.price or 0),
                 'rate': float(consolidated_product.price or 0),  # Alias for price
                 'quantity': consolidated_product.quantity or 1,
@@ -127,6 +131,17 @@ class TallyVendorAnalyzedBillSerializer(serializers.ModelSerializer):
                 'igst': float(consolidated_product.igst or 0),
                 'cgst': float(consolidated_product.cgst or 0),
                 'sgst': float(consolidated_product.sgst or 0),
+                'unit': consolidated_product.unit,
+                'hsn': consolidated_product.hsn,
+                'discount': float(consolidated_product.discount or 0),
+                **{
+                    f'{tax}_ledger': str(ledger_id) if ledger_id else None
+                    for tax, ledger_id in (
+                        ('cgst', consolidated_product.cgst_ledger_id),
+                        ('sgst', consolidated_product.sgst_ledger_id),
+                        ('igst', consolidated_product.igst_ledger_id),
+                    )
+                },
                 'original_items_count': consolidated_product.original_items_count or 0,
                 'consolidation_notes': consolidated_product.consolidation_notes or "",
                 'created_at': consolidated_product.created_at.isoformat() if consolidated_product.created_at else None
