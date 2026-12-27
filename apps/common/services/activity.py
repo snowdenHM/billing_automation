@@ -203,7 +203,7 @@ def diff_fields(before: dict, after: dict, *, suggested: dict = None, labels: di
 # dozens of lines and a per-line diff would bury the figures that matter.
 SNAPSHOT_FIELDS = (
     "bill_no", "bill_date", "due_date", "total",
-    "igst", "cgst", "sgst", "tds", "round_off", "gst_type",
+    "igst", "cgst", "sgst", "tds", "tds_tcs_type", "round_off", "gst_type",
     # Payment-shaped vouchers (Zoho receipt/payment) carry the money in
     # ``amount`` and have no line items, so without these two a verify on
     # one of them records "no changes" however much the operator edited.
@@ -219,6 +219,7 @@ BILL_FIELD_LABELS = {
     "cgst": "CGST",
     "sgst": "SGST",
     "tds": "TDS",
+    "tds_tcs_type": "TDS or TCS",
     "round_off": "Round off",
     "gst_type": "GST type",
     "vendor": "Vendor",

@@ -216,7 +216,12 @@ def _journal_round_off(bill, party_amount_field, party_dc_field, save=True):
         # "Round Off (auto) stays 0.00 beside a difference of 0.09" the
         # operator sees. Compare like with like: the same rows without
         # the withholding add up to what the document prints.
-        without_tds = _rows(include_party=False, include_tds=False)
+        # TCS is the opposite: the supplier adds it to the invoice, so it
+        # is part of what the document prints.
+        without_tds = _rows(
+            include_party=False,
+            include_tds=getattr(bill, "tds_tcs_type", "TDS") == "TCS",
+        )
         invoice_equivalent = abs(
             (
                 _side_total(without_tds, debit)
@@ -1510,6 +1515,22 @@ class TallyExpenseAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
         choices=DebitCredit.choices, max_length=10, blank=True, null=True, default=DebitCredit.DEBIT
     )
 
+    # TDS or TCS: a voucher carries one of the two, and both use the ``tds``
+    # columns below, which is what is posted to Tally. TDS is withheld from
+    # the party; TCS is charged by the party on top of the invoice.
+    class TdsTcsType(models.TextChoices):
+        TDS = "TDS", "TDS"
+        TCS = "TCS", "TCS"
+
+    tds_tcs_type = models.CharField(
+        choices=TdsTcsType.choices, max_length=3, default=TdsTcsType.TDS,
+        verbose_name="TDS or TCS",
+        help_text="Which of the two the TDS amount and ledger hold.",
+    )
+    tcs_rate = models.DecimalField(
+        max_digits=6, decimal_places=3, blank=True, null=True,
+        verbose_name="TCS rate (%)",
+    )
     # TDS Fields
     tds = models.DecimalField(max_digits=12, decimal_places=2, blank=True, null=True, default=Decimal("0"))
     tds_taxes = models.ForeignKey(

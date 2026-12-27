@@ -131,7 +131,10 @@ def _party_of(bill):
 def learnable_fields(bill):
     """The subset of ``LEARNABLE`` this model actually has."""
     fields = _model_fields(bill)
-    return tuple(name for name in LEARNABLE if name in fields)
+    # A TCS ledger sits in the same column; learning it would offer it
+    # for TDS on the party's next bill.
+    skip = "tds_taxes" if getattr(bill, "tds_tcs_type", "") == "TCS" else None
+    return tuple(name for name in LEARNABLE if name in fields and name != skip)
 
 
 def _read(bill, name):

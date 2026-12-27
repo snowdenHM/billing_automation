@@ -309,6 +309,16 @@ def move_tally_bills_between_modules_view(request, org_id):
                             source_analyzed_bill, "input_not_eligible", False,
                         ),
                     }
+                    # Only the journal can hold TCS. Elsewhere the amount
+                    # would be read as TDS, which is the opposite entry, so
+                    # it travels as an adjustment.
+                    if getattr(source_analyzed_bill, "tds_tcs_type", "") == "TCS":
+                        carried.update({
+                            "tds": 0,
+                            "other_adjustment": source_analyzed_bill.tds,
+                            "other_adjustment_debit_or_credit":
+                                source_analyzed_bill.tds_debit_or_credit,
+                        })
 
                     # The party only travels when both sides keep it in
                     # the same place. A supplier ledger is not a customer

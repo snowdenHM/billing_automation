@@ -319,6 +319,13 @@ def process_expense_analysis_data(bill, json_data, organization):
                 analyzed_bill.cgst = cgst_val
                 analyzed_bill.sgst = sgst_val
                 analyzed_bill.tds = tds_val
+                # Analysis reads TDS only, so a TCS picked before this
+                # re-analysis no longer describes the amount.
+                if analyzed_bill.tds_tcs_type == "TCS":
+                    analyzed_bill.tds_tcs_type = "TDS"
+                    analyzed_bill.tcs_rate = None
+                    analyzed_bill.tds_taxes = None
+                    analyzed_bill.tds_debit_or_credit = "credit"
                 analyzed_bill.total = total_val
                 analyzed_bill.igst_taxes = igst_tax_ledger
                 analyzed_bill.cgst_taxes = cgst_tax_ledger
@@ -1220,6 +1227,14 @@ def update_analyzed_expense_bill_data(analyzed_bill, analyzed_data, organization
                 final_amt = getattr(analyzed_bill, amt_field, None)
                 if not final_amt or final_amt == 0:
                     setattr(analyzed_bill, ledger_field, None)
+
+            tds_block = taxes_data.get('tds')
+            if isinstance(tds_block, dict) and tds_block.get('type') in ("TDS", "TCS"):
+                analyzed_bill.tds_tcs_type = tds_block['type']
+                analyzed_bill.tcs_rate = (
+                    _to_decimal(tds_block.get('rate'))
+                    if tds_block['type'] == "TCS" else None
+                )
 
         # Reverse charge is a property of the bill, not of any one tax
         # line. Only honoured when the key is present, so a client that
