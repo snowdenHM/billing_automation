@@ -23,6 +23,7 @@ from .config import (
 
 # Ledger views
 from .ledger import LedgerViewSet
+from .party_details import PartyDetailListView, PartyDetailView
 
 # Parent Ledger views
 from .parent_ledger import ParentLedgerViewSet
@@ -136,6 +137,8 @@ __all__ = [
     "delete_gst_rate_ledger_mapping",
     # Ledger
     "LedgerViewSet",
+    "PartyDetailListView",
+    "PartyDetailView",
     # Parent Ledger
     "ParentLedgerViewSet",
     # Master

@@ -11,6 +11,8 @@ from .views import (
     delete_gst_rate_ledger_mapping,
     # Ledger / Parent Ledger / Master
     LedgerViewSet,
+    PartyDetailListView,
+    PartyDetailView,
     ParentLedgerViewSet,
     MasterAPIView,
     # Bill status
@@ -145,6 +147,12 @@ urlpatterns = [
         path('ledgers/<uuid:party_ledger_id>/default/',
              LedgerViewSet.as_view({'put': 'set_default'}),
              name='ledger-party-default'),
+
+        # Vendors' and customers' bank and contact details. Account
+        # admins only — never the connector's API key.
+        path('party-details/', PartyDetailListView.as_view(), name='party-detail-list'),
+        path('ledgers/<uuid:party_ledger_id>/party-details/',
+             PartyDetailView.as_view(), name='party-detail'),
 
         # Master API for capturing incoming Tally data
         path('masters/', MasterAPIView.as_view(), name='master-api'),

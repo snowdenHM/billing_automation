@@ -47,6 +47,9 @@ FORBIDDEN_RULES = [
     # API keys — issuing one would turn a 60-minute grant into a
     # credential that outlives it.
     (re.compile(rf"^org/{_UUID}/api-keys/"), None),
+    # Vendors' and customers' bank and contact details.
+    (re.compile(rf"^tally/org/{_UUID}/party-details/$"), None),
+    (re.compile(rf"^tally/org/{_UUID}/ledgers/{_UUID}/party-details/$"), None),
     # Deleting the organization.
     (re.compile(rf"^org/{_UUID}/$"), ["DELETE"]),
     (re.compile(rf"^org/{_UUID}/update/$"), ["POST", "PUT", "PATCH", "DELETE"]),

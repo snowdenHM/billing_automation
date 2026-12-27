@@ -3533,3 +3533,84 @@ class PartyLedgerDefault(BaseOrgModel):
     def __str__(self):
         target = self.ledger or self.stock_item
         return f"{self.party} -> {target} ({self.source})"
+
+
+class PartyDetail(BaseOrgModel):
+    """A vendor's or customer's bank and contact details.
+
+    Typed in by an account admin and kept out of ``Ledger`` for the
+    reason ``PartyLedgerDefault`` is: Tally's import owns that table, and
+    the connector's API key can read it. The values are one encrypted
+    JSON object, so nothing here is readable from the database alone.
+    """
+
+    FIELDS = ("bank_name", "account_number", "ifsc", "phone", "email", "address")
+
+    party = models.OneToOneField(
+        Ledger, on_delete=models.CASCADE, related_name="party_detail",
+    )
+    encrypted_values = models.TextField(editable=False)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, blank=True, related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "tally_party_detail"
+        verbose_name = "Party bank and contact detail"
+
+    def __str__(self):
+        return f"Details of {self.party}"
+
+    def get_values(self):
+        from apps.common.services.field_crypto import decrypt_json
+
+        return decrypt_json(self.encrypted_values)
+
+    def set_values(self, values):
+        from apps.common.services.field_crypto import encrypt_json
+
+        self.encrypted_values = encrypt_json(values)
+
+
+class PartyDetailAccess(BaseOrgModel):
+    """Who saw or changed a party's details, and when.
+
+    Names the fields that changed, never their values. The party's name
+    is copied so the entry still reads after the ledger is gone.
+    """
+
+    class Action(models.TextChoices):
+        VIEWED = "viewed", "Viewed"
+        UPDATED = "updated", "Updated"
+
+    party = models.ForeignKey(
+        Ledger, on_delete=models.SET_NULL, null=True, related_name="+",
+    )
+    party_name = models.CharField(max_length=255, blank=True)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL,
+        null=True, related_name="+",
+    )
+    action = models.CharField(max_length=10, choices=Action.choices)
+    fields = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "tally_party_detail_access"
+        verbose_name = "Party detail access"
+        verbose_name_plural = "Party detail access log"
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.user} {self.action} {self.party_name}"
+
+    @classmethod
+    def record(cls, party, user, action, fields=()):
+        return cls.objects.create(
+            organization_id=party.organization_id, party=party,
+            party_name=party.name or "", user=user,
+            action=action, fields=list(fields),
+        )

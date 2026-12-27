@@ -9,6 +9,7 @@ certifi
 cffi
 charset-normalizer
 click
+cryptography
 distro
 django==4.2.16
 django-anymail[sendgrid]

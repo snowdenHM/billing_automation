@@ -114,6 +114,22 @@ class IsOrgAdmin(BasePermission):
         return self.has_permission(request, view)
 
 
+class IsOrgAdminMember(BasePermission):
+    """An active ADMIN of the organization in the URL, and nobody else.
+
+    Unlike ``IsOrgAdmin`` this does not let staff or superusers past: it
+    guards the client's own private records, not the running of the app.
+    """
+
+    message = "Only an account admin can see or change these details."
+
+    def has_permission(self, request, view):
+        from apps.common.roles import membership_role
+
+        role = membership_role(request.user, view.kwargs.get("org_id"))
+        return role == OrgMembership.ADMIN
+
+
 class OrganizationAPIKeyOrBearerToken(BasePermission):
     """
     Allow access via Organization API key OR Bearer token authentication.

@@ -10,6 +10,7 @@ from apps.common.admin import BaseOrgAdmin, FileDisplayMixin, OwnershipDisplayMi
 from .models import (
     ParentLedger,
     Ledger,
+    PartyDetailAccess,
     TallyConfig,
     TallyVendorBill,
     TallyVendorAnalyzedBill,
@@ -49,6 +50,26 @@ class ParentLedgerAdmin(BaseOrgAdmin):
     readonly_fields = ('created_at', 'updated_at')
     date_hierarchy = 'created_at'
     list_per_page = 50
+
+
+@admin.register(PartyDetailAccess)
+class PartyDetailAccessAdmin(BaseOrgAdmin):
+    """Who opened or changed a party's bank details. Read-only; the
+    details themselves are deliberately not registered."""
+
+    list_display = ('created_at', 'organization', 'party_name', 'user', 'action', 'fields')
+    list_filter = ('action', 'created_at')
+    search_fields = ('party_name', 'user__email')
+    list_select_related = ('organization', 'user')
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(Ledger)

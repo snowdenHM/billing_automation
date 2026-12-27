@@ -18,6 +18,9 @@ if ENV_FILE.exists():
 # Core security
 # ------------------------------------------------------------
 SECRET_KEY = env("SECRET_KEY", default="django-insecure-change-me")
+# Encrypts vendors' and customers' bank and contact details. Falls back to
+# a key derived from SECRET_KEY; see apps/common/services/field_crypto.py.
+FIELD_ENCRYPTION_KEY = env("FIELD_ENCRYPTION_KEY", default="")
 DEBUG = env.bool("DEBUG", default=False)
 # Env-driven so a host can be added on the server without a code deploy. It
 # was hardcoded, which meant setting ALLOWED_HOSTS in .env silently did
