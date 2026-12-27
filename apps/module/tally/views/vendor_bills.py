@@ -1772,7 +1772,8 @@ def update_analyzed_bill_data(analyzed_bill, analyzed_data, organization):
         # readings were wrong and had no way to save a correction, which
         # is the same as not having the fields at all.
         for _flag in ('discount_before_tax', 'freight_taxable',
-                      'lines_include_gst', 'is_reverse_charge'):
+                      'lines_include_gst', 'is_reverse_charge',
+                      'input_not_eligible'):
             if _flag in analyzed_data:
                 setattr(analyzed_bill, _flag, bool(analyzed_data[_flag]))
 

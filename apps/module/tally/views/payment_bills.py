@@ -1362,6 +1362,11 @@ def update_analyzed_payment_bill_data(analyzed_bill, analyzed_data, organization
         if 'is_reverse_charge' in analyzed_data:
             analyzed_bill.is_reverse_charge = bool(analyzed_data.get('is_reverse_charge'))
 
+        if 'input_not_eligible' in analyzed_data:
+            analyzed_bill.input_not_eligible = bool(
+                analyzed_data.get('input_not_eligible')
+            )
+
         # ------------------------------------------------------------------
         # Multi-rate GST lines — replaces the single bill-level CGST/SGST/IGST
         # values. The frontend now sends ``analyzed_data.gst_lines`` as an

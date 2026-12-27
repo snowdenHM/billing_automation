@@ -305,6 +305,9 @@ def move_tally_bills_between_modules_view(request, org_id):
                             + str(getattr(source_analyzed_bill, "note", "") or "")
                         )[:100],
                         "consolidate": getattr(source_analyzed_bill, "consolidate", False),
+                        "input_not_eligible": getattr(
+                            source_analyzed_bill, "input_not_eligible", False,
+                        ),
                     }
 
                     # The party only travels when both sides keep it in

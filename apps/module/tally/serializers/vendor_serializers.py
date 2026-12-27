@@ -187,7 +187,7 @@ class TallyVendorAnalyzedBillSerializer(serializers.ModelSerializer):
             # returned — so the operator could not see, let alone
             # correct, the field that decides IGST vs CGST+SGST.
             'place_of_supply', 'irn', 'ack_no',
-            'is_reverse_charge',
+            'is_reverse_charge', 'input_not_eligible',
             # round_off was missing → saved values dropped on reload; UI
             # showed blank amount + blank ledger even after successful save.
             # NOTE: TallyVendorAnalyzedBill does NOT have

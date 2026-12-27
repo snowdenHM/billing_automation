@@ -136,6 +136,7 @@ class TallyExpenseAnalyzedBillSerializer(serializers.ModelSerializer):
             # round_off was missing → save persisted but reload dropped it.
             'round_off', 'round_off_taxes', 'round_off_debit_or_credit',
             'note', 'consolidate', 'is_reverse_charge', 'lines_include_gst',
+            'input_not_eligible',
             'products', 'created_at',
             # Read-only: the intra/inter-state call is the verify view's; the
             # UI reads it to split a seeded RCM row into CGST and SGST.

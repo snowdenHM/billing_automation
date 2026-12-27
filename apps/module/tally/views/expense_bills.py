@@ -1227,6 +1227,11 @@ def update_analyzed_expense_bill_data(analyzed_bill, analyzed_data, organization
         if 'is_reverse_charge' in analyzed_data:
             analyzed_bill.is_reverse_charge = bool(analyzed_data.get('is_reverse_charge'))
 
+        if 'input_not_eligible' in analyzed_data:
+            analyzed_bill.input_not_eligible = bool(
+                analyzed_data.get('input_not_eligible')
+            )
+
         if 'lines_include_gst' in analyzed_data:
             analyzed_bill.lines_include_gst = bool(
                 analyzed_data.get('lines_include_gst')

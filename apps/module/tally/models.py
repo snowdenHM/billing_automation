@@ -1028,6 +1028,13 @@ class TallyVendorAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
             "is added after tax."
         ),
     )
+    # Input tax credit cannot be claimed on this bill. Only recorded for
+    # now: nothing in the posting reads it.
+    input_not_eligible = models.BooleanField(
+        default=False,
+        verbose_name="Input not eligible",
+        help_text="ON: the GST on this bill cannot be claimed as input credit.",
+    )
     lines_include_gst = models.BooleanField(
         default=False,
         verbose_name="Line amounts include GST",
@@ -1461,6 +1468,13 @@ class TallyExpenseAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
         ),
     )
 
+    # Input tax credit cannot be claimed on this bill. Only recorded for
+    # now: nothing in the posting reads it.
+    input_not_eligible = models.BooleanField(
+        default=False,
+        verbose_name="Input not eligible",
+        help_text="ON: the GST on this bill cannot be claimed as input credit.",
+    )
     lines_include_gst = models.BooleanField(
         default=False,
         verbose_name="Line amounts include GST",
@@ -2073,6 +2087,13 @@ class TallyPaymentAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
 
     gst_type = models.CharField(max_length=20, choices=GSTType.choices, default=GSTType.UNKNOWN)
 
+    # Input tax credit cannot be claimed on this bill. Only recorded for
+    # now: nothing in the posting reads it.
+    input_not_eligible = models.BooleanField(
+        default=False,
+        verbose_name="Input not eligible",
+        help_text="ON: the GST on this bill cannot be claimed as input credit.",
+    )
     lines_include_gst = models.BooleanField(
         default=False,
         verbose_name="Line amounts include GST",
