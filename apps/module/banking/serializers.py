@@ -48,6 +48,7 @@ class BankTransactionSerializer(serializers.ModelSerializer):
             "bank_ledger", "bank_ledger_name",
             "txn_date", "description", "deposit", "withdrawal",
             "ledger", "ledger_name", "voucher_type", "voucher_type_locked",
+            "voucher_date",
             "enable_gst", "gst_rate", "taxable_value",
             "igst", "cgst", "sgst",
             "igst_ledger", "cgst_ledger", "sgst_ledger",

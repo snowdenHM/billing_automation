@@ -192,5 +192,5 @@ class CrossPostingTests(TestCase):
         )
         row.save(update_fields=["expense_bill"])
         self.assertIn(
-            "already a journal entry", gst2a_duplicate_notes(self.org, [txn])[txn.id],
+            "already a voucher", gst2a_duplicate_notes(self.org, [txn])[txn.id],
         )

@@ -280,6 +280,12 @@ class BankTransaction(BaseOrgModel):
     voucher_type = models.CharField(
         max_length=10, choices=VoucherType.choices, default=VoucherType.RECEIPT,
     )
+    voucher_date = models.DateField(
+        null=True, blank=True,
+        help_text="Date the voucher posts under in Tally. Blank until the "
+                  "operator sets it or the row is synced, which stamps "
+                  "that day.",
+    )
     voucher_type_locked = models.BooleanField(
         default=False,
         help_text="True once the operator set the voucher type by hand; "

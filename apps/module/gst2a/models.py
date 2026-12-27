@@ -6,9 +6,9 @@ a ``-Total`` suffix. One invoice with two GST rates occupies three rows.
 So the sheet is stored as it is read — one ``Gst2ARow`` per rate line —
 and the voucher is built from a group of rows sharing an invoice key.
 
-Nothing here posts to Tally. The rows are turned into ordinary Tally
-expense bills (the Journal Entry feed) by :mod:`.services`, which is also
-the only place that knows how a voucher is shaped.
+Nothing here posts to Tally. The rows are turned into ordinary Purchase,
+Payment or Journal bills by :mod:`.services`, which is also the only place
+that knows how a voucher is shaped.
 """
 
 import uuid
@@ -75,8 +75,29 @@ class Gst2AImport(models.Model):
         return self.original_name or f"Gst2AImport:{self.id}"
 
 
+#: Rows already turned into a voucher, whichever feed it went to.
+_POSTED = (
+    models.Q(expense_bill__isnull=False)
+    | models.Q(vendor_bill__isnull=False)
+    | models.Q(payment_bill__isnull=False)
+)
+
+
+class Gst2ARowQuerySet(models.QuerySet):
+    def posted(self):
+        return self.filter(_POSTED)
+
+    def pending(self):
+        return self.exclude(_POSTED)
+
+
 class Gst2ARow(models.Model):
     """One rate line of one 2A invoice, plus the ledgers it posts to."""
+
+    class VoucherType(models.TextChoices):
+        PURCHASE = "Purchase", "Purchase"
+        PAYMENT = "Payment", "Payment"
+        JOURNAL = "Journal", "Journal"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     organization = models.ForeignKey(
@@ -128,10 +149,32 @@ class Gst2ARow(models.Model):
         related_name="gst2a_sgst_rows",
     )
 
+    # Both belong to the invoice, not to the rate line: its rows make one
+    # voucher, so they are always written to all of them together.
+    voucher_type = models.CharField(
+        max_length=10, choices=VoucherType.choices, default=VoucherType.JOURNAL,
+    )
+    voucher_date = models.DateField(
+        null=True, blank=True,
+        help_text="Date the voucher posts under in Tally. Blank means the "
+                  "day it is synced, as on every other voucher.",
+    )
+
+    # The voucher this row became. One of the three, by voucher type.
     expense_bill = models.ForeignKey(
         "tally.TallyExpenseBill", on_delete=models.SET_NULL, null=True, blank=True,
         related_name="gst2a_rows",
     )
+    vendor_bill = models.ForeignKey(
+        "tally.TallyVendorBill", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="gst2a_rows",
+    )
+    payment_bill = models.ForeignKey(
+        "tally.TallyPaymentBill", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="gst2a_rows",
+    )
+
+    objects = Gst2ARowQuerySet.as_manager()
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -152,3 +195,8 @@ class Gst2ARow(models.Model):
 
     def __str__(self) -> str:
         return f"{self.invoice_number} @ {self.rate}"
+
+    @property
+    def bill(self):
+        """The voucher this row became, or ``None`` while it is pending."""
+        return self.expense_bill or self.vendor_bill or self.payment_bill

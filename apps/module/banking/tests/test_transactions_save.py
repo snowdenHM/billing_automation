@@ -17,18 +17,20 @@ rule somebody can quietly break with a plausible-looking edit:
 from decimal import Decimal
 
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.test import APIClient
 
 from apps.module.banking.models import BankTransaction
+from apps.module.banking.services.payload import prepare_transaction_sync_data
 
 from .test_banking import BankingFixture, build_statement_xlsx, upload
 
 MAP = {"date": 2, "description": 4, "withdrawal": 5, "deposit": 6}
 
 
-class TransactionSaveTests(BankingFixture):
-    """The Save endpoint: persist, then gate."""
+class GridTestCase(BankingFixture):
+    """An analysed statement and the calls the grid makes."""
 
     def setUp(self):
         self.client = APIClient()
@@ -59,6 +61,10 @@ class TransactionSaveTests(BankingFixture):
             self._url("transactions-save"),
             {"transactions": list(patches)}, format="json",
         )
+
+
+class TransactionSaveTests(GridTestCase):
+    """The Save endpoint: persist, then gate."""
 
     # --- the gate -----------------------------------------------------
 
@@ -312,3 +318,48 @@ class TransactionSaveTests(BankingFixture):
         self.assertEqual(response.data["unqueued"], 0)
         foreign.refresh_from_db()
         self.assertEqual(foreign.status, BankTransaction.Status.SYNCED)
+
+
+class VoucherDateTests(GridTestCase):
+    """The date a row posts under: today, unless the operator says otherwise."""
+
+    def _sync(self, txn):
+        return self.client.post(
+            self._url("transactions-sync"),
+            {"transaction_ids": [str(txn.id)]}, format="json",
+        )
+
+    def _payload_date(self, txn):
+        txn.refresh_from_db()
+        return prepare_transaction_sync_data(txn, self.org)["voucher_date"]
+
+    def test_syncing_stamps_today_and_leaves_the_statement_date_alone(self):
+        self.assertEqual(self._sync(self.vendor_payment).data["queued"], 1)
+
+        today = timezone.localdate()
+        self.assertEqual(self._payload_date(self.vendor_payment), today.strftime("%d-%m-%Y"))
+        self.assertEqual(self.vendor_payment.voucher_date, today)
+        self.assertNotEqual(self.vendor_payment.txn_date, today)
+
+    def test_a_chosen_date_is_the_one_sent(self):
+        response = self._save({"id": str(self.vendor_payment.id), "voucher_date": "2026-08-05"})
+        self.assertEqual(response.data["results"][0]["voucher_date"], "2026-08-05")
+        self._sync(self.vendor_payment)
+        self.assertEqual(self._payload_date(self.vendor_payment), "05-08-2026")
+
+    def test_clearing_the_date_goes_back_to_the_default(self):
+        self._save({"id": str(self.vendor_payment.id), "voucher_date": "2026-08-05"})
+        self._save({"id": str(self.vendor_payment.id), "voucher_date": ""})
+        self.vendor_payment.refresh_from_db()
+        self.assertIsNone(self.vendor_payment.voucher_date)
+
+    def test_a_date_that_is_not_one_is_refused(self):
+        for bad in ("2026-02-31", "05/08/2026", "soon"):
+            response = self._save({"id": str(self.vendor_payment.id), "voucher_date": bad})
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, bad)
+
+    def test_a_row_queued_before_the_column_keeps_the_statement_date(self):
+        self.assertEqual(
+            self._payload_date(self.vendor_payment),
+            self.vendor_payment.txn_date.strftime("%d-%m-%Y"),
+        )

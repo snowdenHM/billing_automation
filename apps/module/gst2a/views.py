@@ -28,7 +28,7 @@ from .serializers import (
     Gst2ARowSerializer,
     Gst2AUploadSerializer,
 )
-from .services import create_journal_entries, file_hash, store_invoices
+from .services import create_vouchers, file_hash, store_invoices, update_row
 from .validators import validate_gst2a_extension, validate_gst2a_size
 
 logger = logging.getLogger(__name__)
@@ -40,7 +40,8 @@ def _rows_queryset(organization):
         .filter(organization=organization)
         .select_related(
             "vendor_ledger", "expense_ledger", "igst_ledger", "cgst_ledger",
-            "sgst_ledger", "expense_bill", "source_import",
+            "sgst_ledger", "expense_bill", "vendor_bill", "payment_bill",
+            "source_import",
         )
     )
 
@@ -165,10 +166,10 @@ def gst2a_import_delete(request, org_id, import_id):
     import_obj = get_object_or_404(
         Gst2AImport, id=import_id, organization=organization,
     )
-    posted = import_obj.rows.filter(expense_bill__isnull=False).count()
+    posted = import_obj.rows.posted().count()
     if posted:
         return Response(
-            {"error": f"{posted} row(s) already posted as journal entries."},
+            {"error": f"{posted} row(s) already posted as vouchers."},
             status=status.HTTP_400_BAD_REQUEST,
         )
     # Django drops the row but not the stored file.
@@ -196,9 +197,9 @@ def gst2a_rows_list(request, org_id):
 
     state = request.query_params.get("status")
     if state == "pending":
-        rows = rows.filter(expense_bill__isnull=True)
+        rows = rows.pending()
     elif state == "imported":
-        rows = rows.filter(expense_bill__isnull=False)
+        rows = rows.posted()
 
     search = (request.query_params.get("search") or "").strip()
     if search:
@@ -221,7 +222,7 @@ def gst2a_rows_list(request, org_id):
 
 
 @extend_schema(
-    summary="Update the ledgers chosen for a GSTR-2A row",
+    summary="Update the ledgers, voucher type and date of a GSTR-2A row",
     request=Gst2ARowSerializer,
     responses={200: Gst2ARowSerializer},
     tags=["GST 2A"],
@@ -232,9 +233,9 @@ def gst2a_rows_list(request, org_id):
 def gst2a_row_update(request, org_id, row_id):
     organization = get_organization_from_request(request, org_id)
     row = get_object_or_404(Gst2ARow, id=row_id, organization=organization)
-    if row.expense_bill_id:
+    if row.bill is not None:
         return Response(
-            {"error": "This row has already been posted as a journal entry."},
+            {"error": "This row has already been posted as a voucher."},
             status=status.HTTP_400_BAD_REQUEST,
         )
 
@@ -254,13 +255,13 @@ def gst2a_row_update(request, org_id, row_id):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-    serializer.save()
+    update_row(row, serializer.validated_data)
     row.refresh_from_db()
     return Response(Gst2ARowSerializer(row).data)
 
 
 @extend_schema(
-    summary="Create Journal Entries from GSTR-2A rows",
+    summary="Create Purchase, Payment or Journal vouchers from GSTR-2A rows",
     tags=["GST 2A"],
 )
 @requires(roles.ANALYSE_BILLS)
@@ -268,7 +269,7 @@ def gst2a_row_update(request, org_id, row_id):
 @permission_classes([IsAuthenticated, HasOrgPermission])
 def gst2a_create_journal_entries(request, org_id):
     organization = get_organization_from_request(request, org_id)
-    rows = _rows_queryset(organization).filter(expense_bill__isnull=True)
+    rows = _rows_queryset(organization).pending()
 
     import_id = request.data.get("import_id")
     if import_id:
@@ -284,20 +285,24 @@ def gst2a_create_journal_entries(request, org_id):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    missing = [
-        r.invoice_number for r in rows
+    # An invoice still missing a ledger waits; it does not hold back the
+    # ones that are ready.
+    missing = {
+        r.invoice_key: r.invoice_number for r in rows
         if not r.vendor_ledger_id or not r.expense_ledger_id
-    ]
-    if missing:
+    }
+    ready = [r for r in rows if r.invoice_key not in missing]
+    if not ready:
         return Response(
             {
                 "error": "Pick a vendor and expense ledger first.",
-                "invoices": sorted(set(missing)),
+                "invoices": sorted(set(missing.values())),
             },
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    result = create_journal_entries(organization, rows, user=request.user)
+    result = create_vouchers(organization, ready, user=request.user)
+    result["skipped"] = sorted(set(missing.values()))
     http_status = (
         status.HTTP_201_CREATED if result["created"] else status.HTTP_400_BAD_REQUEST
     )

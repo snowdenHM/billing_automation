@@ -141,7 +141,11 @@ def prepare_transaction_sync_data(txn, organization):
         "id": str(txn.id),
         "bill_no": txn.statement.statement_name or "",
         "bill_date": txn.txn_date.strftime("%d-%m-%Y") if txn.txn_date else None,
-        "voucher_date": (txn.txn_date or timezone.localdate()).strftime("%d-%m-%Y"),
+        # Queueing stamps ``voucher_date``. A row without one was queued
+        # before the column existed and keeps the statement's date.
+        "voucher_date": (
+            txn.voucher_date or txn.txn_date or timezone.localdate()
+        ).strftime("%d-%m-%Y"),
         "voucher_type": txn.voucher_type,
         "company": getattr(organization, "name", "") or str(organization.id),
         "total_amount": _fmt(bank_amount),

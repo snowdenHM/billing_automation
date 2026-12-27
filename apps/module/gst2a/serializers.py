@@ -14,7 +14,8 @@ class Gst2ARowSerializer(serializers.ModelSerializer):
     igst_ledger_name = serializers.CharField(source="igst_ledger.name", default=None, read_only=True)
     cgst_ledger_name = serializers.CharField(source="cgst_ledger.name", default=None, read_only=True)
     sgst_ledger_name = serializers.CharField(source="sgst_ledger.name", default=None, read_only=True)
-    bill_name = serializers.CharField(source="expense_bill.bill_munshi_name", default=None, read_only=True)
+    bill_name = serializers.CharField(source="bill.bill_munshi_name", default=None, read_only=True)
+    bill = serializers.UUIDField(source="bill.id", default=None, read_only=True)
     imported = serializers.SerializerMethodField()
     duplicate_note = serializers.SerializerMethodField()
 
@@ -29,18 +30,19 @@ class Gst2ARowSerializer(serializers.ModelSerializer):
             "sgst_ledger",
             "vendor_ledger_name", "expense_ledger_name", "igst_ledger_name",
             "cgst_ledger_name", "sgst_ledger_name",
-            "expense_bill", "bill_name", "imported", "duplicate_note",
+            "voucher_type", "voucher_date",
+            "expense_bill", "bill", "bill_name", "imported", "duplicate_note",
         ]
         read_only_fields = [
             f for f in fields
             if f not in (
                 "vendor_ledger", "expense_ledger", "igst_ledger",
-                "cgst_ledger", "sgst_ledger",
+                "cgst_ledger", "sgst_ledger", "voucher_type", "voucher_date",
             )
         ]
 
     def get_imported(self, obj) -> bool:
-        return bool(obj.expense_bill_id)
+        return obj.bill is not None
 
     def get_duplicate_note(self, obj) -> str:
         """Set when a bank statement carries this same charge too."""
@@ -60,7 +62,7 @@ class Gst2AImportSerializer(serializers.ModelSerializer):
         ]
 
     def get_pending_count(self, obj) -> int:
-        return obj.rows.filter(expense_bill__isnull=True).count()
+        return obj.rows.pending().count()
 
 
 class Gst2AUploadSerializer(serializers.Serializer):

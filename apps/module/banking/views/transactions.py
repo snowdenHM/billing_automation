@@ -3,8 +3,11 @@
 import logging
 
 from django.db import transaction as db_transaction
+from django.db.models import F
+from django.db.models.functions import Coalesce
 from django.http import HttpResponse
 from django.utils import timezone
+from django.utils.dateparse import parse_date
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
@@ -121,6 +124,19 @@ def _resolve_ledger(organization, value, cache):
     return ledger
 
 
+def _parse_voucher_date(value):
+    """A ``YYYY-MM-DD`` date, or ``None`` to go back to the default."""
+    if not value:
+        return None
+    try:
+        parsed = parse_date(str(value))
+    except ValueError:
+        parsed = None
+    if parsed is None:
+        raise ValueError(f"'{value}' is not a valid voucher date.")
+    return parsed
+
+
 def _apply_patch(txn, patch, organization, bank_cash_ids, ledger_cache):
     """Apply one row's edits. Returns the changed field names."""
     changed = []
@@ -152,6 +168,10 @@ def _apply_patch(txn, patch, organization, bank_cash_ids, ledger_cache):
             statement_bank_ledger_id=txn.bank_ledger_id,
         )
         changed.append("voucher_type")
+
+    if "voucher_date" in patch:
+        txn.voucher_date = _parse_voucher_date(patch["voucher_date"])
+        changed.append("voucher_date")
 
     if "enable_gst" in patch:
         txn.enable_gst = bool(patch["enable_gst"])
@@ -383,6 +403,8 @@ def transactions_sync(request, org_id):
             status=BankTransaction.Status.SYNCED,
             tally_sync_message=None,
             handed_over_at=None,
+            # Today unless the operator chose another date.
+            voucher_date=Coalesce(F("voucher_date"), timezone.localdate()),
             updated_at=timezone.now(),
         )
 

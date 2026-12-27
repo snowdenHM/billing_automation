@@ -152,8 +152,8 @@ def gst2a_duplicate_notes(organization, transactions):
             return {}
 
         posted = set(
-            Gst2ARow.objects
-            .filter(organization=organization, expense_bill__isnull=False)
+            Gst2ARow.objects.posted()
+            .filter(organization=organization)
             .values_list("invoice_key", flat=True)
         )
 
@@ -167,7 +167,7 @@ def gst2a_duplicate_notes(organization, transactions):
                 why = _reason(invoice["supplier"], invoice["vendor_ledger_id"], txn)
                 if not why:
                     continue
-                state = "already a journal entry" if key in posted else "not yet posted"
+                state = "already a voucher" if key in posted else "not yet posted"
                 notes[txn.id] = (
                     f"Also in GSTR-2A as invoice {invoice['number']} "
                     f"({why}, {state})"

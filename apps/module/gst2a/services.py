@@ -1,10 +1,10 @@
-"""Turn parsed GSTR-2A rows into Tally Journal Entries.
+"""Turn parsed GSTR-2A rows into Tally vouchers.
 
-"Enter it as a Journal Entry" means the Tally expense feed: there is no
-separate journal model, and ``tally/journal-entry`` routes to the expense
-screen. So this creates ``TallyExpenseBill`` rows and hands them to the
-expense feed's own analysis path — the verify screen, the round off and
-the sync payload are then exactly the ones the feed already had.
+The operator picks Purchase, Payment or Journal per invoice. Each is an
+existing feed: this creates that feed's own bill and hands it to the
+feed's own analysis path, so the verify screen, the round off and the sync
+payload are exactly the ones the feed already had. (Journal is the expense
+feed; there is no separate journal model.)
 """
 
 from __future__ import annotations
@@ -15,13 +15,18 @@ from decimal import Decimal
 
 from django.core.files.base import ContentFile
 from django.db import transaction
+from django.utils import timezone
 
-from apps.common.services.party_defaults import recall_party_default, resolve_line_defaults
+from apps.common.services.party_defaults import recall_party_default
+from apps.common.utils import normalize_product_gst
 from apps.module.tally.models import (
     Ledger,
-    TallyExpenseAnalyzedBill,
+    TallyConfig,
     TallyExpenseBill,
     TallyExpenseGstLine,
+    TallyPaymentBill,
+    TallyPaymentGstLine,
+    TallyVendorBill,
 )
 
 from .audit_image import render_invoice_png
@@ -130,29 +135,64 @@ def _tax_ledger(organization, line, field, sheet_name):
         return None
 
 
-def _expense_ledger(organization, vendor, sheet_name):
-    """The purchase/expense ledger: the sheet's pick, else the party default.
+def rule_ledger(organization, vendor):
+    """The line ledger this supplier's bills post to, or ``None``.
 
-    Falls through to ``resolve_line_defaults`` so this agrees with what the
-    verify screen would have pre-filled for the same supplier.
+    Set by hand on the suppliers screen, or learned from a verified bill.
+    There is no fallback: a guess from the chart of accounts put the same
+    ledger on every supplier, and a field that looks filled is not re-read.
     """
-    from apps.module.tally.views.expense_bills import find_appropriate_expense_tax_ledger
+    default = recall_party_default(organization=organization, party=vendor)
+    return default.ledger if default else None
 
-    chosen = _ledger_by_name(organization, sheet_name)
-    if chosen:
-        return chosen
-    try:
-        rate_based = find_appropriate_expense_tax_ledger(
-            organization, 0, 0, 0, ledger_type="expense_coa",
-        )
-    except Exception:
-        rate_based = None
-    ledger, _ = resolve_line_defaults(
-        mapped=None,
-        party_default=recall_party_default(organization=organization, party=vendor),
-        rate_based_ledger=rate_based,
+
+def _fits_voucher_type(organization, ledger, voucher_type):
+    """Whether that voucher's own line picker offers *ledger*."""
+    config = TallyConfig.objects.filter(organization=organization).first()
+    if config is None:
+        return True
+    parents = (
+        config.chart_of_accounts_parents
+        if voucher_type == Gst2ARow.VoucherType.PURCHASE
+        else config.chart_of_accounts_expense_parents
     )
-    return ledger
+    return not parents.exists() or parents.filter(pk=ledger.parent_id).exists()
+
+
+@transaction.atomic
+def update_row(row, changes):
+    """Apply the operator's edits to a pending row.
+
+    Voucher type and date are the invoice's, so they go to every pending
+    rate line of it. The line ledger follows the supplier and the voucher
+    type unless this same edit sets it.
+    """
+    organization = row.organization
+    old_rule = rule_ledger(organization, row.vendor_ledger)
+    type_changed = changes.get("voucher_type", row.voucher_type) != row.voucher_type
+    for field, value in changes.items():
+        setattr(row, field, value)
+
+    if "vendor_ledger" in changes and "expense_ledger" not in changes:
+        # Blank, or filled by the previous supplier's rule: not a pick.
+        if row.expense_ledger is None or row.expense_ledger == old_rule:
+            row.expense_ledger = rule_ledger(organization, row.vendor_ledger)
+    row.save()
+
+    invoice = {f: changes[f] for f in ("voucher_type", "voucher_date") if f in changes}
+    if not invoice:
+        return
+    lines = Gst2ARow.objects.pending().filter(
+        organization=organization, invoice_key=row.invoice_key,
+    )
+    lines.update(**invoice)
+    if type_changed and "expense_ledger" not in changes:
+        for line in lines.select_related("expense_ledger", "vendor_ledger"):
+            if line.expense_ledger is None or not _fits_voucher_type(
+                organization, line.expense_ledger, line.voucher_type,
+            ):
+                line.expense_ledger = rule_ledger(organization, line.vendor_ledger)
+                line.save(update_fields=["expense_ledger", "updated_at"])
 
 
 @transaction.atomic
@@ -172,13 +212,20 @@ def store_invoices(import_obj, parsed):
             organization, invoice,
             invoice["lines"][0]["vendor_ledger_name"] if invoice["lines"] else "",
         )
+        # A rate line added by a later workbook joins the invoice as the
+        # operator already set it up.
+        choices = (
+            Gst2ARow.objects.pending()
+            .filter(organization=organization, invoice_key=invoice["invoice_key"])
+            .values("voucher_type", "voucher_date").first()
+        ) or {}
         for line in invoice["lines"]:
             existing = Gst2ARow.objects.filter(
                 organization=organization,
                 invoice_key=invoice["invoice_key"],
                 rate=line["rate"],
             ).first()
-            if existing and existing.expense_bill_id:
+            if existing and existing.bill is not None:
                 locked += 1
                 continue
 
@@ -199,8 +246,10 @@ def store_invoices(import_obj, parsed):
                 "sgst": line["sgst"],
                 "cess": line["cess"],
                 "vendor_ledger": vendor,
-                "expense_ledger": _expense_ledger(
-                    organization, vendor, line["expense_ledger_name"],
+                "expense_ledger": (
+                    _ledger_by_name(organization, line["expense_ledger_name"])
+                    or (existing.expense_ledger if existing else None)
+                    or rule_ledger(organization, vendor)
                 ),
                 "igst_ledger": _tax_ledger(
                     organization, line, "igst", line["igst_ledger_name"],
@@ -223,6 +272,7 @@ def store_invoices(import_obj, parsed):
                     organization=organization,
                     invoice_key=invoice["invoice_key"],
                     rate=line["rate"],
+                    **choices,
                     **values,
                 )
                 created += 1
@@ -266,13 +316,15 @@ def _invoice_from_rows(rows):
 
 
 def _analysed_data(invoice, source_name):
-    """The expense feed's ``analysed_data`` blob for one 2A invoice.
+    """The ``analysed_data`` blob for one 2A invoice.
 
-    One ``expenses`` entry per rate line — that is what makes a two-rate
-    invoice one voucher with two lines.
+    One entry per rate line — that is what makes a two-rate invoice one
+    voucher with two lines. The purchase feed reads ``items`` and
+    ``invoiceNumber``, the other two ``expenses`` and ``billNumber``.
     """
     return {
         "billNumber": invoice["invoice_number"],
+        "invoiceNumber": invoice["invoice_number"],
         "dateIssued": (
             invoice["invoice_date"].strftime("%d-%m-%Y")
             if invoice["invoice_date"] else ""
@@ -285,6 +337,15 @@ def _analysed_data(invoice, source_name):
         "expenses": [
             {
                 "description": LINE_LABEL.format(rate=line["rate"] or "-"),
+                "amount": str(line["taxable_value"]),
+            }
+            for line in invoice["lines"]
+        ],
+        "items": [
+            {
+                "description": LINE_LABEL.format(rate=line["rate"] or "-"),
+                "quantity": 1,
+                "price": str(line["taxable_value"]),
                 "amount": str(line["taxable_value"]),
             }
             for line in invoice["lines"]
@@ -303,68 +364,135 @@ def _analysed_data(invoice, source_name):
     }
 
 
-def _apply_sheet_ledgers(analyzed_bill, rows, organization):
-    """Push the row-level ledger picks onto the voucher the feed just built."""
+def _shared_ledger(rows):
+    """The line ledger of the consolidated row: the one all rows agree on."""
+    ledgers = {r.expense_ledger for r in rows}
+    return ledgers.pop() if len(ledgers) == 1 else None
+
+
+def _apply_to_ledger_voucher(analyzed_bill, rows, gst_line_model, bill_field):
+    """Push the row-level picks onto a Journal or Payment voucher."""
     by_label = {LINE_LABEL.format(rate=r.rate or "-"): r for r in rows}
 
     for product in analyzed_bill.products.all():
         row = by_label.get(product.item_details)
-        if row and row.expense_ledger_id:
+        if row:
             product.chart_of_accounts = row.expense_ledger
             product.save(update_fields=["chart_of_accounts"])
+    analyzed_bill.consolidated_products.update(chart_of_accounts=_shared_ledger(rows))
 
     # Per-rate GST. These rows, not the bill-level columns, are what the
-    # expense sync payload reads, so a two-rate invoice posts two CGST
-    # entries rather than one lumped figure.
-    gst_lines = []
-    for row in rows:
-        for field, tax_type, ledger in (
-            ("igst", TallyExpenseGstLine.TaxType.IGST, row.igst_ledger),
-            ("cgst", TallyExpenseGstLine.TaxType.CGST, row.cgst_ledger),
-            ("sgst", TallyExpenseGstLine.TaxType.SGST, row.sgst_ledger),
-        ):
-            amount = getattr(row, field)
-            if amount and amount > ZERO:
-                gst_lines.append(TallyExpenseGstLine(
-                    organization=organization,
-                    expense_bill=analyzed_bill,
-                    rate=row.rate,
-                    tax_type=tax_type,
-                    amount=amount,
-                    ledger=ledger,
-                    debit_or_credit=TallyExpenseGstLine.DebitCredit.DEBIT,
-                ))
-    if gst_lines:
-        TallyExpenseGstLine.objects.bulk_create(gst_lines)
+    # sync payload reads, so a two-rate invoice posts two CGST entries
+    # rather than one lumped figure.
+    gst_line_model.objects.bulk_create([
+        gst_line_model(
+            **{bill_field: analyzed_bill},
+            organization=analyzed_bill.organization,
+            rate=row.rate,
+            tax_type=field.upper(),
+            amount=getattr(row, field),
+            ledger=getattr(row, f"{field}_ledger"),
+            debit_or_credit=gst_line_model.DebitCredit.DEBIT,
+        )
+        for row in rows
+        for field in ("igst", "cgst", "sgst")
+        if getattr(row, field) > ZERO
+    ])
 
+    # The party row carries the invoice's printed total. The feed normally
+    # gets this from the verify screen, so nothing fills it on an imported
+    # voucher; and the round off only moves a party amount that is already
+    # there, so an invoice whose lines add up exactly would have been left
+    # with a 0.00 supplier credit against real debits.
+    analyzed_bill.vendor_amount = rows[0].invoice_value
+    analyzed_bill.vendor_debit_or_credit = analyzed_bill.DebitCredit.CREDIT
+
+
+def _apply_to_purchase(analyzed_bill, rows):
+    """Push the row-level picks onto a Purchase voucher.
+
+    The 2A sheet states each line's tax, so it is written as stated and
+    not left as the feed solved it from the invoice totals.
+    """
+    by_label = {LINE_LABEL.format(rate=r.rate or "-"): r for r in rows}
+
+    for product in analyzed_bill.products.all():
+        row = by_label.get(product.item_details)
+        if not row:
+            continue
+        product.taxes = row.expense_ledger
+        product.product_gst = normalize_product_gst(row.rate)
+        for field in ("igst", "cgst", "sgst"):
+            setattr(product, field, getattr(row, field))
+            setattr(product, f"{field}_ledger", getattr(row, f"{field}_ledger"))
+        product.save()
+    analyzed_bill.consolidated_products.update(taxes=_shared_ledger(rows))
+
+    analyzed_bill.cess = sum((r.cess for r in rows), ZERO)
+    analyzed_bill.place_of_supply = rows[0].place_of_supply
+
+
+def _apply_rows(analyzed_bill, rows):
+    """What every voucher type takes from the 2A rows."""
     first = rows[0]
     analyzed_bill.vendor = first.vendor_ledger
-    # The party row carries the invoice's printed total. The expense feed
-    # normally gets this from the verify screen, so nothing fills it on an
-    # imported voucher; and the round off only moves a party amount that is
-    # already there, so an invoice whose lines add up exactly would have
-    # been left with a 0.00 supplier credit against real debits.
-    analyzed_bill.vendor_amount = first.invoice_value
-    analyzed_bill.vendor_debit_or_credit = TallyExpenseAnalyzedBill.DebitCredit.CREDIT
     analyzed_bill.is_reverse_charge = first.reverse_charge
     analyzed_bill.igst_taxes = next((r.igst_ledger for r in rows if r.igst_ledger_id), None)
     analyzed_bill.cgst_taxes = next((r.cgst_ledger for r in rows if r.cgst_ledger_id), None)
     analyzed_bill.sgst_taxes = next((r.sgst_ledger for r in rows if r.sgst_ledger_id), None)
     analyzed_bill.note = NOTE
+    analyzed_bill.voucher_date = first.voucher_date
     analyzed_bill.save(skip_validation=True)
 
 
-def create_journal_entries(organization, rows, user=None):
-    """Create one Journal Entry per 2A invoice in *rows*.
+def _create_purchase(bill, rows, organization):
+    from apps.module.tally.views.vendor_bills import process_existing_analysis_data
+
+    analyzed_bill = process_existing_analysis_data(bill, bill.analysed_data, organization)
+    # The feed leaves its amounts as floats on the object; read them back
+    # as the decimals that were stored.
+    analyzed_bill.refresh_from_db()
+    _apply_to_purchase(analyzed_bill, rows)
+    return analyzed_bill
+
+
+def _create_payment(bill, rows, organization):
+    from apps.module.tally.views.payment_bills import process_existing_payment_analysis_data
+
+    analyzed_bill = process_existing_payment_analysis_data(
+        bill, bill.analysed_data, organization,
+    )
+    _apply_to_ledger_voucher(analyzed_bill, rows, TallyPaymentGstLine, "payment_bill")
+    return analyzed_bill
+
+
+def _create_journal(bill, rows, organization):
+    from apps.module.tally.views.expense_bills import process_existing_expense_analysis_data
+
+    analyzed_bill = process_existing_expense_analysis_data(
+        bill, bill.analysed_data, organization,
+    )
+    _apply_to_ledger_voucher(analyzed_bill, rows, TallyExpenseGstLine, "expense_bill")
+    return analyzed_bill
+
+
+#: Voucher type -> (bill model, builder, the ``Gst2ARow`` link to the bill).
+_FEEDS = {
+    Gst2ARow.VoucherType.PURCHASE: (TallyVendorBill, _create_purchase, "vendor_bill"),
+    Gst2ARow.VoucherType.PAYMENT: (TallyPaymentBill, _create_payment, "payment_bill"),
+    Gst2ARow.VoucherType.JOURNAL: (TallyExpenseBill, _create_journal, "expense_bill"),
+}
+
+
+def create_vouchers(organization, rows, user=None):
+    """Create one voucher per 2A invoice in *rows*, of the type picked for it.
 
     Rows already linked to a voucher are skipped, which is what stops a
     re-import — or a second click — from posting an invoice twice.
     """
-    from apps.module.tally.views.expense_bills import process_existing_expense_analysis_data
-
     groups = {}
     for row in rows:
-        if row.expense_bill_id:
+        if row.bill is not None:
             continue
         groups.setdefault(row.invoice_key, []).append(row)
 
@@ -373,14 +501,20 @@ def create_journal_entries(organization, rows, user=None):
         group.sort(key=lambda r: (r.rate, r.row_number))
         invoice = _invoice_from_rows(group)
         source_name = group[0].source_import.original_name
+        bill_model, build, link = _FEEDS[group[0].voucher_type]
+        # The grid shows today for a blank date, so that is the date kept.
+        voucher_date = group[0].voucher_date or timezone.localdate()
+        for row in group:
+            row.voucher_date = voucher_date
+        description = f"{NOTE} ({source_name})"
         try:
             with transaction.atomic():
-                bill = TallyExpenseBill(
+                bill = bill_model(
                     organization=organization,
                     uploaded_by=user if user and user.is_authenticated else None,
                     analysed_data=_analysed_data(invoice, source_name),
-                    file_type=TallyExpenseBill.BillType.SINGLE,
-                    description=f"{NOTE} ({source_name})",
+                    file_type=bill_model.BillType.SINGLE,
+                    description=description,
                 )
                 bill.file.save(
                     f"gstr2a-{invoice['invoice_key'].replace('/', '_')}.png",
@@ -389,21 +523,26 @@ def create_journal_entries(organization, rows, user=None):
                 )
                 bill.save()
 
-                analyzed_bill = process_existing_expense_analysis_data(
-                    bill, bill.analysed_data, organization,
-                )
-                _apply_sheet_ledgers(analyzed_bill, group, organization)
+                analyzed_bill = build(bill, group, organization)
+                _apply_rows(analyzed_bill, group)
                 # Re-run now the party row and the GST are in place: the
                 # feed computed it against a voucher that had neither.
                 analyzed_bill.compute_round_off()
 
+                # 2A lists what suppliers billed to this GSTIN, so the
+                # invoice is this organisation's without checking its name.
+                bill.bill_belong_your_org = True
+                bill.description = description
+                bill.save(update_fields=["bill_belong_your_org", "description"])
+
                 Gst2ARow.objects.filter(
                     pk__in=[r.pk for r in group],
-                ).update(expense_bill=bill)
+                ).update(**{link: bill, "voucher_date": voucher_date})
             created.append({
                 "invoice_key": key,
                 "bill_id": str(bill.id),
                 "bill_name": bill.bill_munshi_name,
+                "voucher_type": group[0].voucher_type,
             })
         except Exception as exc:
             logger.exception("GSTR-2A voucher creation failed for %s", key)

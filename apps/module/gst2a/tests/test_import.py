@@ -25,7 +25,7 @@ from apps.organizations.models import OrgMembership, Organization
 
 from ..models import Gst2AImport, Gst2ARow
 from ..parser import parse_gstr2a
-from ..services import create_journal_entries, store_invoices
+from ..services import create_vouchers, store_invoices
 from .fixtures import row, total_row, workbook_bytes
 
 User = get_user_model()
@@ -120,7 +120,7 @@ class Gst2AImportTestBase(TestCase):
             "vendor_ledger", "expense_ledger", "igst_ledger", "cgst_ledger",
             "sgst_ledger", "source_import",
         ))
-        return create_journal_entries(self.org, rows, user=self.user)
+        return create_vouchers(self.org, rows, user=self.user)
 
 
 class SubtotalRowVoucherTests(Gst2AImportTestBase):
@@ -503,8 +503,9 @@ class TaxLedgerMatchingTests(TestCase):
         self.assertEqual(stored.igst_ledger.name, "IGST (Input) @ 18%")
         self.assertIsNone(stored.cgst_ledger)
 
-    def test_expense_ledger_comes_from_the_configured_parents(self):
+    def test_the_expense_ledger_is_left_blank_without_a_supplier_rule(self):
+        """The first "expense" ledger of the chart used to land on every row."""
         base = row()
         self._import([base, total_row(base)])
         stored = Gst2ARow.objects.get(organization=self.org)
-        self.assertEqual(stored.expense_ledger.name, "General Expenses")
+        self.assertIsNone(stored.expense_ledger)
