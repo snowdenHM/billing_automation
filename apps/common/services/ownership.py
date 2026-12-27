@@ -180,6 +180,28 @@ def _base_details(party_name, party_gst, org_name, org_gst):
     }
 
 
+def _mismatch_message(check_field, bill_type, party_name, party_gst) -> str:
+    """What the operator reads when the bill is not this organisation's.
+
+    Wording is the client's. A bill the organisation received names its
+    buyer (``to``); one the organisation issued itself — sales, receipt —
+    names its seller (``from``).
+    """
+    party = (
+        f"{party_name or 'Name not found'} "
+        f"(GST No: {party_gst or 'not found'})"
+    )
+    opening = (
+        "This bill is issued by"
+        if check_field == "from"
+        else f"This {bill_type} is issued to"
+    )
+    return (
+        f"{opening} {party}, doesn't agree with the organization name "
+        f"or GST no."
+    )
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -345,10 +367,8 @@ def validate_bill_ownership(
         if is_valid:
             reason = f"✅ {'; '.join(reasons) or 'Match found'}"
         else:
-            reason = (
-                f"❌ {bill_type.capitalize()} NOT matched to organization. "
-                f"Party: '{party_name}' (GST: '{party_gst}') ≠ "
-                f"Org: '{org_name}' (GST: '{org_gst}')"
+            reason = _mismatch_message(
+                check_field, bill_type, party_name, party_gst,
             )
 
         return {

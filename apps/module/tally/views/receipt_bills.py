@@ -246,12 +246,12 @@ def analyze_receipt_bill_with_ai(bill, organization):
 def validate_receipt_bill_ownership(json_data, organization):
     """Validate if the receipt bill belongs to the organization — delegates to shared service.
 
-    Checks the ``to`` field (customer/recipient). Lenient when no customer info
-    is present (common for general receipts).
+    Checks the ``from`` field: a receipt is issued by the organisation, and
+    ``to`` is the customer who paid. Lenient when no issuer info is present.
     """
     from apps.common.services.ownership import validate_bill_ownership_simple
     return validate_bill_ownership_simple(
-        json_data, organization, check_field='to', allow_empty=True,
+        json_data, organization, check_field='from', allow_empty=True,
         bill_type='receipt bill',
     )
 

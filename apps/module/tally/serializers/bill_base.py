@@ -45,6 +45,17 @@ class SafeDecimalField(serializers.DecimalField):
             return "0.00"
 
 
+# The party on the bill that should be the organisation itself, and what
+# the mismatch message calls the bill. Same sides as each type's own view.
+OWNERSHIP_PARTY = {
+    "TallyVendorBill": ("to", "vendor bill"),
+    "TallyExpenseBill": ("to", "expense bill"),
+    "TallyPaymentBill": ("to", "payment bill"),
+    "TallySalesBill": ("from", "sales invoice"),
+    "TallyReceiptBill": ("from", "receipt bill"),
+}
+
+
 # ============================================================================
 # Base Bill Serializer (List View)
 # ============================================================================
@@ -269,22 +280,30 @@ class BaseTallyBillSerializer(serializers.ModelSerializer):
         return False
 
     def get_description(self, obj):
-        """Get ownership description - calculate if not set"""
-        if obj.description:
+        """Get ownership description.
+
+        A flagged bill has its reason worded on read rather than from the
+        row, so bills analysed under an older wording show the current one
+        and every voucher type names the right party.
+        """
+        if obj.description and obj.bill_belong_your_org:
             return obj.description
-        
-        # Calculate on-the-fly if not set and analysed_data exists
+
         if obj.analysed_data and obj.organization:
-            try:
-                validation_result = self._validate_ownership(obj.analysed_data, obj.organization)
-                if validation_result and isinstance(validation_result, tuple) and len(validation_result) >= 2:
-                    _, description = validation_result
-                    return description
-            except Exception as e:
-                logger.error(f"Error in ownership validation: {str(e)}")
-                return f"Validation error: {str(e)}"
-        
-        return "Not analyzed yet"
+            from apps.common.services.ownership import validate_bill_ownership
+
+            check_field, bill_type = OWNERSHIP_PARTY.get(
+                type(obj).__name__, ("to", "bill"),
+            )
+            result = validate_bill_ownership(
+                obj.analysed_data, obj.organization,
+                check_field=check_field, allow_empty=True, bill_type=bill_type,
+            )
+            if "error" not in result["validation_details"]:
+                return result["reason"]
+            return obj.description or result["reason"]
+
+        return obj.description or "Not analyzed yet"
 
     @staticmethod
     def _validate_ownership(json_data, organization):

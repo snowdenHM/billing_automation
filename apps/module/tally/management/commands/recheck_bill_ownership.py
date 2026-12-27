@@ -34,7 +34,7 @@ from apps.module.tally.models import (
 BILL_TYPES = [
     (TallyVendorBill, "to", "purchase"),
     (TallySalesBill, "from", "sales"),
-    (TallyReceiptBill, "to", "receipt"),
+    (TallyReceiptBill, "from", "receipt"),
     (TallyPaymentBill, "to", "payment"),
     (TallyExpenseBill, "to", "journal"),
 ]
