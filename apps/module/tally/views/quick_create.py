@@ -276,11 +276,13 @@ def quick_create_ledger(request, org_id):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    if Ledger.objects.filter(organization=organization, name__iexact=name).exists():
+    existing = Ledger.objects.filter(organization=organization, name__iexact=name).first()
+    if existing:
         return Response(
             {
                 "error": "DUPLICATE_LEDGER",
                 "message": f"A ledger named '{name}' already exists in this organization.",
+                "existing_ledger": LedgerSerializer(existing, context={"request": request}).data,
             },
             status=status.HTTP_409_CONFLICT,
         )
@@ -353,11 +355,13 @@ def quick_create_item(request, org_id):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    if StockItem.objects.filter(organization=organization, name__iexact=name).exists():
+    existing = StockItem.objects.filter(organization=organization, name__iexact=name).first()
+    if existing:
         return Response(
             {
                 "error": "DUPLICATE_ITEM",
                 "message": f"A stock item named '{name}' already exists in this organization.",
+                "existing_item": StockItemSerializer(existing, context={"request": request}).data,
             },
             status=status.HTTP_409_CONFLICT,
         )
