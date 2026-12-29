@@ -78,6 +78,7 @@ from apps.common.services.pdf_processing import split_pdf_to_bills
 from apps.common.services.bill_analysis import analyze_bill_file, get_receipt_bill_prompt
 from apps.organizations.models import Organization
 from ..models import (
+    set_printed_round_off,
     TallyReceiptBill,
     TallyReceiptAnalyzedBill,
     TallyReceiptAnalyzedProduct,
@@ -576,9 +577,14 @@ def process_receipt_analysis_data(bill, json_data, organization):
             # balanced — so the operator was asked to fix a difference using
             # a field that stayed blank until they had already fixed it.
             #
-            # Applies only inside ₹1, so a real mismatch still surfaces.
+            # Fills a gap under ₹1, or the round off the invoice prints; any
+            # other mismatch still surfaces.
+            set_printed_round_off(
+                analyzed_bill, _to_decimal(relevant_data.get('round_off', 0)),
+                TallyReceiptAnalyzedBill.DebitCredit.CREDIT,
+            )
             try:
-                analyzed_bill.compute_round_off()
+                analyzed_bill.compute_round_off(keep_printed=True)
             except Exception as round_off_err:
                 logger.warning(
                     "Auto round-off failed for receipt bill %s: %s",
@@ -1072,9 +1078,14 @@ def process_existing_receipt_analysis_data(bill, existing_data, organization):
             # balanced — so the operator was asked to fix a difference using
             # a field that stayed blank until they had already fixed it.
             #
-            # Applies only inside ₹1, so a real mismatch still surfaces.
+            # Fills a gap under ₹1, or the round off the invoice prints; any
+            # other mismatch still surfaces.
+            set_printed_round_off(
+                analyzed_bill, _to_decimal(existing_data.get('round_off', 0)),
+                TallyReceiptAnalyzedBill.DebitCredit.CREDIT,
+            )
             try:
-                analyzed_bill.compute_round_off()
+                analyzed_bill.compute_round_off(keep_printed=True)
             except Exception as round_off_err:
                 logger.warning(
                     "Auto round-off failed for receipt bill %s: %s",

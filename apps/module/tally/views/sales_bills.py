@@ -690,10 +690,10 @@ def process_analysis_data(bill, json_data, organization):
             # balanced bill from the moment it opens (was blank until
             # user hit Verify, but Verify required the round-off ledger
             # picked first → chicken-and-egg). ``compute_round_off``
-            # applies only when |diff| < ₹1 so genuine mismatches still
-            # surface for review.
+            # fills a gap under ₹1, or the round off the invoice prints;
+            # any other mismatch still surfaces for review.
             try:
-                analyzed_bill.compute_round_off()
+                analyzed_bill.compute_round_off(keep_printed=True)
             except Exception as round_off_err:
                 logger.warning(
                     f"Auto round-off failed for customer bill {analyzed_bill.id}: {round_off_err}"
@@ -1096,6 +1096,8 @@ def process_existing_analysis_data(bill, existing_data, organization):
                 cgst_taxes=cgst_tax_ledger,  # 🎯 Assign CGST tax ledger
                 sgst_taxes=sgst_tax_ledger,  # 🎯 Assign SGST tax ledger
                 discount=0,  # Default discount value for existing data
+                round_off=round(
+                    safe_float_convert(existing_data.get('round_off', 0)), 2),
                 total=total_val,
                 note="AI Analyzed Bill (Existing Data)",
                 organization=organization,
@@ -1295,6 +1297,17 @@ def process_existing_analysis_data(bill, existing_data, organization):
                         # Don't raise - consolidated product creation failure shouldn't break the main flow
                 else:
                     logger.info(f"ℹ️ Skipping consolidated product creation - bill has only {len(created_products)} item(s)")
+
+            # The fresh path fills the round off here; this one never did.
+            # Read back first: the amounts above are floats on the object.
+            analyzed_bill.refresh_from_db()
+            try:
+                analyzed_bill.compute_round_off(keep_printed=True)
+            except Exception as round_off_err:
+                logger.warning(
+                    "Auto round-off failed for bill %s: %s",
+                    analyzed_bill.id, round_off_err,
+                )
 
             # Update bill status
             bill.status = TallySalesBill.BillStatus.ANALYSED

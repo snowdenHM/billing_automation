@@ -985,6 +985,109 @@ def reconcile_item_line_amounts(json_data):
         return json_data
 
 
+#: Sent after every Tally prompt. The Journal, Payment and Receipt prompts
+#: never asked for a round off, so one printed on the invoice was lost or
+#: came back as an expense line.
+ROUND_OFF_RULES = """
+
+    ROUND OFF — applies to every document:
+      - Return a top-level "round_off" number. If the document prints a line
+        such as "Round Off", "Rounded Off", "Rounding", "R/O" or
+        "Less: Round Off", put its amount there, NEGATIVE when it reduces the
+        total ("Less", "(-)", "-0.26"). Return 0 when nothing is printed;
+        do not work it out.
+      - Never list the round off as an item or an expense.
+      - "total" is the final amount payable, AFTER the round off. If both
+        1784.74 and a rounded 1785.00 are printed, "total" is 1785.00.
+"""
+
+_ROUND_OFF_LINE = re.compile(
+    r"^\W*(?P<less>less|add)?\W*(?:(?:round(?:ed)?[\s\-]*off|rounding(?:[\s\-]*off)?)(?:\s*\(?[+-]\)?)?"
+    r"|r\s*/\s*o(?:ff)?)(?:\s*(?:amount|amt|value|adjustment))?\W*$",
+    re.IGNORECASE,
+)
+
+
+def settle_printed_round_off(json_data):
+    """Make the round off an invoice prints usable by the voucher.
+
+    Three readings lose it, and each is undone only where the bill's own
+    arithmetic says so:
+
+    * it came back as an item or an expense — moved to ``round_off``;
+    * its minus sign was missed — corrected when the other sign is the one
+      that makes the bill add up;
+    * ``total`` holds the figure before rounding — moved to the rounded
+      figure when rows and tax come to exactly ``total`` and adding the
+      round off gives a whole rupee.
+
+    Mutates and returns ``json_data``. Never raises.
+    """
+    try:
+        if not isinstance(json_data, dict):
+            return json_data
+
+        def _f(v):
+            try:
+                return float(str(v).replace(",", "").strip() or 0)
+            except (TypeError, ValueError):
+                return 0.0
+
+        def _row_amount(row):
+            return _f(row.get("amount")) or _f(row.get("price")) * (_f(row.get("quantity")) or 1)
+
+        key = next((k for k in ("items", "expenses", "payments", "receipts")
+                    if isinstance(json_data.get(k), list) and json_data[k]), None)
+        if key is None:
+            return json_data
+        rows = [r for r in json_data[key] if isinstance(r, dict)]
+
+        stated = _f(json_data.get("round_off"))
+        found = [r for r in rows
+                 if abs(_row_amount(r)) < 10
+                 and _ROUND_OFF_LINE.match(str(r.get("description") or ""))]
+        if len(found) == 1 and len(rows) > 1:
+            json_data[key] = [r for r in json_data[key] if r is not found[0]]
+            rows = [r for r in rows if r is not found[0]]
+            if not stated:
+                stated = _row_amount(found[0])
+                match = _ROUND_OFF_LINE.match(str(found[0].get("description")))
+                if (match.group("less") or "").lower() == "less":
+                    stated = -abs(stated)
+            json_data["round_off"] = round(stated, 2)
+        if not stated:
+            return json_data
+
+        total = _f(json_data.get("total"))
+        if total <= 0:
+            return json_data
+        before = sum(_row_amount(r) for r in rows) + sum(
+            _f(json_data.get(k)) for k in ("cess", "discount", "freight"))
+        # GST that is already inside the lines, or that the supplier did
+        # not charge, is not part of what the rows add up to.
+        if not (json_data.get("lines_include_gst") or json_data.get("is_reverse_charge")):
+            before += sum(_f(json_data.get(k)) for k in ("igst", "cgst", "sgst"))
+
+        def same(a, b):
+            return abs(a - b) < 0.005
+
+        def whole(v):
+            return same(v, round(v))
+
+        if same(before - stated, total) and not same(before + stated, total):
+            stated = -stated
+        elif same(before, total) and abs(stated) < 1 and not whole(total):
+            rounded = next((s for s in (stated, -stated) if whole(total + s)), None)
+            if rounded is not None:
+                stated = rounded
+                json_data["total"] = round(total + stated, 2)
+        json_data["round_off"] = round(stated, 2)
+        return json_data
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("settle_printed_round_off skipped: %s", exc)
+        return json_data
+
+
 def check_ocr_totals_sanity(relevant_data):
     """Cross-check Σ(items) + Σ(taxes) + adjustments vs the printed total.
 
@@ -1619,5 +1722,7 @@ def analyze_bill_file(file_path, file_name, prompt, bill=None):
     Raises on failure.
     """
     images, mime = prepare_bill_pages(file_path, file_name)
-    json_data = _extract(prompt, images, mime, file_path=file_path, bill=bill)
-    return _with_checks(reconcile_item_line_amounts(ensure_gst_fields(json_data)))
+    json_data = _extract(prompt + ROUND_OFF_RULES, images, mime,
+                         file_path=file_path, bill=bill)
+    return _with_checks(settle_printed_round_off(
+        reconcile_item_line_amounts(ensure_gst_fields(json_data))))

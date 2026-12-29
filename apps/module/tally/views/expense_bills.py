@@ -53,6 +53,7 @@ from apps.common.services.bill_analysis import analyze_bill_file, get_expense_bi
 from apps.organizations.models import Organization
 from .helpers import ledger_by_id
 from ..models import (
+    set_printed_round_off,
     TallyExpenseBill,
     TallyExpenseAnalyzedBill,
     TallyExpenseAnalyzedProduct,
@@ -454,9 +455,14 @@ def process_expense_analysis_data(bill, json_data, organization):
             # balanced — so the operator was asked to fix a difference using
             # a field that stayed blank until they had already fixed it.
             #
-            # Applies only inside ₹1, so a real mismatch still surfaces.
+            # Fills a gap under ₹1, or the round off the invoice prints; any
+            # other mismatch still surfaces.
+            set_printed_round_off(
+                analyzed_bill, _to_decimal(relevant_data.get('round_off', 0)),
+                TallyExpenseAnalyzedBill.DebitCredit.DEBIT,
+            )
             try:
-                analyzed_bill.compute_round_off()
+                analyzed_bill.compute_round_off(keep_printed=True)
             except Exception as round_off_err:
                 logger.warning(
                     "Auto round-off failed for expense bill %s: %s",
@@ -941,9 +947,14 @@ def process_existing_expense_analysis_data(bill, existing_data, organization):
             # balanced — so the operator was asked to fix a difference using
             # a field that stayed blank until they had already fixed it.
             #
-            # Applies only inside ₹1, so a real mismatch still surfaces.
+            # Fills a gap under ₹1, or the round off the invoice prints; any
+            # other mismatch still surfaces.
+            set_printed_round_off(
+                analyzed_bill, _to_decimal(existing_data.get('round_off', 0)),
+                TallyExpenseAnalyzedBill.DebitCredit.DEBIT,
+            )
             try:
-                analyzed_bill.compute_round_off()
+                analyzed_bill.compute_round_off(keep_printed=True)
             except Exception as round_off_err:
                 logger.warning(
                     "Auto round-off failed for expense bill %s: %s",

@@ -102,7 +102,77 @@ def _pick_round_off_ledger(organization, slot="round_off_ledger"):
 
 
 
-def _journal_round_off(bill, party_amount_field, party_dc_field, save=True):
+def _settle_round_off(gap, stated, threshold, keep_printed=False):
+    """The round off to post, given the gap the voucher has to close.
+
+    *stated* is the figure already on the bill: read off the invoice, or
+    entered by the operator.
+
+    * A gap under *threshold* is rounding, and the gap itself is used.
+    * A larger gap is used only when *stated* is exactly that figure. The
+      invoice prints it, or a person entered it, and it closes the bill.
+    * Otherwise something else on the bill is wrong. The round off stays
+      at zero — except straight after analysis (*keep_printed*), when the
+      figure the invoice prints is kept. The difference still shows, and
+      the operator corrects the line that caused it.
+    """
+    from decimal import Decimal as _D
+
+    stated = stated or _D("0")
+    if abs(gap) < threshold:
+        return gap
+    if stated and stated == gap:
+        return gap
+    if keep_printed and stated:
+        # The minus sign is the part most often misread.
+        return gap if abs(stated) == abs(gap) else stated
+    return _D("0")
+
+
+def _invoice_round_off(bill, *, gst_in_total=True):
+    """What is left between a purchase or sales bill's rows and its total.
+
+    The same sum the voucher screen shows: a discount given on a line
+    comes off, and under reverse charge the supplier did not bill the GST.
+    """
+    from decimal import Decimal as _D
+
+    zero = _D("0")
+    lines = zero
+    if bill.pk:
+        for product in bill.products.all():
+            lines += (product.amount or zero) - abs(product.discount or zero)
+    expected = (
+        lines + (bill.cess or zero) + (bill.discount or zero)
+        + (bill.freight or zero)
+    )
+    if gst_in_total:
+        expected += (
+            (bill.igst or zero) + (bill.cgst or zero) + (bill.sgst or zero)
+        )
+    return ((bill.total or zero) - expected).quantize(_D("0.01"))
+
+
+def set_printed_round_off(bill, value, line_side):
+    """Put the round off an invoice prints onto a journal-shaped voucher.
+
+    A positive figure adds to the total, so it sits with the lines; a
+    negative one sits opposite them.
+    """
+    from decimal import Decimal as _D
+
+    value = value or _D("0")
+    other = (
+        bill.DebitCredit.CREDIT if line_side == bill.DebitCredit.DEBIT
+        else bill.DebitCredit.DEBIT
+    )
+    bill.round_off = abs(value)
+    if value:
+        bill.round_off_debit_or_credit = line_side if value > 0 else other
+
+
+def _journal_round_off(bill, party_amount_field, party_dc_field, save=True,
+                       keep_printed=False):
     """Round off a journal-shaped voucher: expense, payment, receipt.
 
     These three balance by sides rather than by a running total, and the
@@ -124,11 +194,11 @@ def _journal_round_off(bill, party_amount_field, party_dc_field, save=True):
     moved onto the printed figure and the round off carries the
     remainder, so the voucher both balances and agrees with the document.
 
-    Only inside ``ROUND_OFF_THRESHOLD`` (₹1). A larger gap is an
-    extraction or entry error, not rounding, and must stay visible
-    rather than be papered over by a round-off line — so beyond the
-    threshold this falls back to the old side-balance rule and changes
-    nothing.
+    Only inside ``ROUND_OFF_THRESHOLD`` (₹1), or when the bill already
+    states a round off of exactly that size (see ``_settle_round_off``).
+    Any other gap is an extraction or entry error, not rounding, and must
+    stay visible rather than be papered over by a round-off line — so it
+    falls back to the old side-balance rule and changes nothing.
     """
     from decimal import Decimal as _D
 
@@ -195,6 +265,12 @@ def _journal_round_off(bill, party_amount_field, party_dc_field, save=True):
             )
         return bill.round_off
 
+    # Debit positive, credit negative: the direction _settle_round_off
+    # compares in.
+    stated = bill.round_off or _D("0")
+    if bill.round_off_debit_or_credit == credit:
+        stated = -stated
+
     printed = bill.total or _D("0")
     without_party = _rows(include_party=False)
     net = (
@@ -230,7 +306,12 @@ def _journal_round_off(bill, party_amount_field, party_dc_field, save=True):
         )
         residual = (invoice_equivalent - printed).quantize(_D("0.01"))
 
-        if residual != _D("0") and abs(residual) < bill.ROUND_OFF_THRESHOLD:
+        # The entry that closes the gap, on the side it has to sit.
+        needed = residual if party_side == debit else -residual
+        settled = _settle_round_off(
+            needed, stated, bill.ROUND_OFF_THRESHOLD, keep_printed,
+        )
+        if residual != _D("0") and settled == needed:
             # Move the party row by the same amount the lines are out
             # by. The gap between the party figure and the invoice
             # figure is the TDS, a constant, so shifting one shifts the
@@ -244,6 +325,9 @@ def _journal_round_off(bill, party_amount_field, party_dc_field, save=True):
         if residual == _D("0"):
             return _apply(_D("0"), None)
 
+        if keep_printed and settled:
+            return _apply(abs(settled), debit if settled > 0 else credit)
+
     # No printed total to work against, or the gap is too large to be
     # rounding: the original side-balance rule, unchanged.
     with_party = _rows(include_party=True)
@@ -251,9 +335,10 @@ def _journal_round_off(bill, party_amount_field, party_dc_field, save=True):
         _side_total(with_party, debit) - _side_total(with_party, credit)
     ).quantize(_D("0.01"))
 
-    if abs(residual) >= bill.ROUND_OFF_THRESHOLD or residual == _D("0"):
+    settled = _settle_round_off(-residual, stated, bill.ROUND_OFF_THRESHOLD)
+    if not settled:
         return _apply(_D("0"), None)
-    return _apply(abs(residual), credit if residual > 0 else debit)
+    return _apply(abs(settled), debit if settled > 0 else credit)
 
 
 class ProcessingStage(models.TextChoices):
@@ -1165,43 +1250,28 @@ class TallyVendorAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
             base += (self.freight or _D("0"))
         return float(max(base, _D("0")))
 
-    def compute_round_off(self, save=True):
+    def compute_round_off(self, save=True, keep_printed=False):
         """Recompute the round_off amount for this vendor bill.
 
-        Formula: subtotal(items) + igst + cgst + sgst + cess + discount
+        Formula: lines + igst + cgst + sgst + cess + discount
                  + freight + round_off  ==  total
-        ⇒ round_off = total - (subtotal + igst + cgst + sgst + cess + discount + freight)
 
         ``discount`` is signed: a discount that reduces the bill is stored as a
         negative amount, the same way ``round_off`` already is. It used to be
         stored positive and subtracted here, which made the sign convention
         differ from every other adjustment on the same bill.
 
-        Only applied when |round_off| < ROUND_OFF_THRESHOLD (≤ ₹1). Beyond that
-        the residual indicates an OCR or entry mismatch and round_off stays 0.
+        Which gaps count as a round off is decided in ``_settle_round_off``.
+        *keep_printed* is for the call made straight after analysis.
 
         Auto-picks `round_off_taxes` from the first ledger under any parent
         in `TallyConfig.round_off_parents` if not already set.
         """
         from decimal import Decimal as _D
-        subtotal = sum(
-            (p.amount or _D("0")) for p in self.products.all()
-        ) if self.pk else _D("0")
-        igst = self.igst or _D("0")
-        cgst = self.cgst or _D("0")
-        sgst = self.sgst or _D("0")
-        cess = self.cess or _D("0")
-        freight = self.freight or _D("0")
-        discount = self.discount or _D("0")
-        total = self.total or _D("0")
-
-        expected = subtotal + igst + cgst + sgst + cess + discount + freight
-        diff = (total - expected).quantize(_D("0.01"))
-
-        if abs(diff) < self.ROUND_OFF_THRESHOLD:
-            self.round_off = diff
-        else:
-            self.round_off = _D("0")
+        self.round_off = _settle_round_off(
+            _invoice_round_off(self, gst_in_total=not self.is_reverse_charge),
+            self.round_off, self.ROUND_OFF_THRESHOLD, keep_printed,
+        )
 
         if self.round_off and self.round_off != _D("0") and not self.round_off_taxes_id:
             org = getattr(self, 'organization', None) if self.organization_id else None
@@ -1593,7 +1663,7 @@ class TallyExpenseAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
 
     ROUND_OFF_THRESHOLD = Decimal("1.00")
 
-    def compute_round_off(self, save=True):
+    def compute_round_off(self, save=True, keep_printed=False):
         """Recompute round_off for a expense voucher.
 
         The arithmetic lives in ``_journal_round_off`` — expense,
@@ -1603,6 +1673,7 @@ class TallyExpenseAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
         """
         return _journal_round_off(
             self, "vendor_amount", "vendor_debit_or_credit", save=save,
+            keep_printed=keep_printed,
         )
 
 
@@ -2218,7 +2289,7 @@ class TallyPaymentAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
 
     ROUND_OFF_THRESHOLD = Decimal("1.00")
 
-    def compute_round_off(self, save=True):
+    def compute_round_off(self, save=True, keep_printed=False):
         """Recompute round_off for a payment voucher.
 
         The arithmetic lives in ``_journal_round_off`` — expense,
@@ -2228,6 +2299,7 @@ class TallyPaymentAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
         """
         return _journal_round_off(
             self, "vendor_amount", "vendor_debit_or_credit", save=save,
+            keep_printed=keep_printed,
         )
 
 
@@ -2849,20 +2921,13 @@ class TallySalesAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
             base += (self.freight or _D("0"))
         return float(max(base, _D("0")))
 
-    def compute_round_off(self, save=True):
+    def compute_round_off(self, save=True, keep_printed=False):
         """Recompute round_off. Same formula as the vendor stack."""
         from decimal import Decimal as _D
-        subtotal = sum(
-            (p.amount or _D("0")) for p in self.products.all()
-        ) if self.pk else _D("0")
-        expected = (
-            subtotal + (self.igst or _D("0")) + (self.cgst or _D("0"))
-            + (self.sgst or _D("0")) + (self.cess or _D("0"))
-            + (self.discount or _D("0")) + (self.freight or _D("0"))
+        self.round_off = _settle_round_off(
+            _invoice_round_off(self), self.round_off,
+            self.ROUND_OFF_THRESHOLD, keep_printed,
         )
-        diff = ((self.total or _D("0")) - expected).quantize(_D("0.01"))
-
-        self.round_off = diff if abs(diff) < self.ROUND_OFF_THRESHOLD else _D("0")
 
         if self.round_off and self.round_off != _D("0") and not self.round_off_taxes_id:
             org = getattr(self, 'organization', None) if self.organization_id else None
@@ -3324,7 +3389,7 @@ class TallyReceiptAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
 
     ROUND_OFF_THRESHOLD = Decimal("1.00")
 
-    def compute_round_off(self, save=True):
+    def compute_round_off(self, save=True, keep_printed=False):
         """Recompute round_off for a receipt voucher.
 
         The arithmetic lives in ``_journal_round_off`` — expense,
@@ -3334,6 +3399,7 @@ class TallyReceiptAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
         """
         return _journal_round_off(
             self, "customer_amount", "customer_debit_or_credit", save=save,
+            keep_printed=keep_printed,
         )
 
 
