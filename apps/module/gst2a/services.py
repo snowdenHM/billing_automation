@@ -266,6 +266,10 @@ def store_invoices(import_obj, parsed):
             }
 
             if existing:
+                # A row already in GST Transactions stays with its report,
+                # or it would vanish until this one is analysed too.
+                if existing.source_import.status == Gst2AImport.Status.IMPORTED:
+                    del values["source_import"]
                 for field, value in values.items():
                     setattr(existing, field, value)
                 existing.save()

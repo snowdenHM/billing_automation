@@ -332,9 +332,68 @@ class Gst2AApiTests(APITestCase):
         self.assertEqual(response.data["invoice_count"], 1)
         self.assertEqual(response.data["subtotal_rows_skipped"], 1)
 
-        rows = self.client.get(reverse("gst2a:rows-list", args=[self.org.id]))
-        self.assertEqual(len(rows.data), 1)
-        self.assertEqual(rows.data[0]["taxable_value"], "54075.00")
+        # Listed once the report is analysed, as with a bank statement.
+        self.assertEqual(self._listed(), [])
+        analysed = self._analyze(response.data["id"])
+        self.assertEqual(analysed.status_code, status.HTTP_200_OK)
+        self.assertEqual(analysed.data["created"], 1)
+        self.assertEqual([r["taxable_value"] for r in self._listed()], ["54075.00"])
+
+    def _listed(self):
+        return self.client.get(reverse("gst2a:rows-list", args=[self.org.id])).data
+
+    def _analyze(self, import_id):
+        return self.client.post(
+            reverse("gst2a:imports-analyze", args=[self.org.id, import_id]),
+        )
+
+    def _delete(self, import_id):
+        return self.client.delete(
+            reverse("gst2a:imports-delete", args=[self.org.id, import_id]),
+        )
+
+    def test_an_analysed_report_cannot_be_analysed_again_or_deleted(self):
+        import_id = self._upload().data["id"]
+        self._analyze(import_id)
+        self.assertEqual(self._analyze(import_id).status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(self._delete(import_id).status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(len(self._listed()), 1)
+
+    def test_a_draft_report_can_be_deleted(self):
+        import_id = self._upload().data["id"]
+        self.assertEqual(self._delete(import_id).status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(Gst2ARow.objects.filter(organization=self.org).exists())
+
+    def test_an_unreadable_report_says_why_and_can_be_deleted(self):
+        broken = Gst2AImport.objects.create(
+            organization=self.org, original_name="x.xlsx", content_hash="x",
+            status="Failed", parse_error="No sheet",
+        )
+        response = self._analyze(broken.id)
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(response.data["error"], "No sheet")
+        self.assertEqual(self._delete(broken.id).status_code, status.HTTP_204_NO_CONTENT)
+
+    def test_a_second_report_does_not_take_rows_out_of_transactions(self):
+        first = self._upload().data["id"]
+        self._analyze(first)
+        second = self._upload(name="again.xlsx", place_of_supply="Delhi").data["id"]
+        self.assertNotEqual(first, second)
+        self.assertEqual(len(self._listed()), 1)
+        self._delete(second)
+        self.assertEqual(len(self._listed()), 1)
+
+    def test_reports_uploaded_before_analyze_existed_stay_listed(self):
+        from importlib import import_module
+
+        from django.apps import apps
+
+        self._upload()
+        migration = import_module(
+            "apps.module.gst2a.migrations.0005_analyse_uploaded_imports"
+        )
+        migration.mark_analysed(apps, None)
+        self.assertEqual(len(self._listed()), 1)
 
     def test_uploading_the_same_workbook_twice_does_not_duplicate(self):
         # The same bytes, not merely an equivalent workbook: openpyxl stamps a

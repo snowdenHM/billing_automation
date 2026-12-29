@@ -159,6 +159,37 @@ def gst2a_import_detail(request, org_id, import_id):
 
 
 @extend_schema(
+    summary="Analyze a GST report: list its rows in GST Transactions",
+    request=None,
+    responses={200: Gst2AImportSerializer},
+    tags=["GST 2A"],
+)
+@requires(roles.ANALYSE_BILLS)
+@api_view(["POST"])
+@permission_classes([IsAuthenticated, HasOrgPermission])
+def gst2a_import_analyze(request, org_id, import_id):
+    organization = get_organization_from_request(request, org_id)
+    import_obj = get_object_or_404(
+        Gst2AImport, id=import_id, organization=organization,
+    )
+    if import_obj.status != Gst2AImport.Status.PARSED:
+        failed = import_obj.status == Gst2AImport.Status.FAILED
+        return Response(
+            {"error": (
+                import_obj.parse_error or "This report could not be read."
+                if failed else "This report is already analysed."
+            )},
+            status=status.HTTP_409_CONFLICT,
+        )
+    import_obj.status = Gst2AImport.Status.IMPORTED
+    import_obj.save(update_fields=["status"])
+    return Response({
+        **Gst2AImportSerializer(import_obj).data,
+        "created": import_obj.rows.count(),
+    })
+
+
+@extend_schema(
     summary="Delete a GSTR-2A import",
     tags=["GST 2A"],
 )
@@ -175,6 +206,11 @@ def gst2a_import_delete(request, org_id, import_id):
         return Response(
             {"error": f"{posted} row(s) already posted as vouchers."},
             status=status.HTTP_400_BAD_REQUEST,
+        )
+    if import_obj.status == Gst2AImport.Status.IMPORTED:
+        return Response(
+            {"error": "An analysed report cannot be deleted."},
+            status=status.HTTP_409_CONFLICT,
         )
     # Django drops the row but not the stored file.
     if import_obj.file:
@@ -193,7 +229,10 @@ def gst2a_import_delete(request, org_id, import_id):
 @permission_classes([IsAuthenticated, HasOrgPermission])
 def gst2a_rows_list(request, org_id):
     organization = get_organization_from_request(request, org_id)
-    rows = _rows_queryset(organization)
+    # As with bank statements, a report's rows are listed once it is analysed.
+    rows = _rows_queryset(organization).exclude(
+        source_import__status=Gst2AImport.Status.PARSED,
+    )
 
     import_id = request.query_params.get("import_id")
     if import_id:

@@ -26,7 +26,9 @@ class Gst2AImport(models.Model):
     """One uploaded GSTR-2A workbook."""
 
     class Status(models.TextChoices):
+        # Read, but its rows are not in GST Transactions yet.
         PARSED = "Parsed", "Parsed"
+        # Analysed: its rows are in GST Transactions.
         IMPORTED = "Imported", "Imported"
         FAILED = "Failed", "Failed"
 
