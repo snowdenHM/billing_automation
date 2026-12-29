@@ -94,10 +94,10 @@ def _voucher_problem(bill, analyzed_bill, organization):
     kind = bill._meta.model_name
     try:
         if kind == "tallypaymentbill":
-            from apps.module.tally.views.payment_bills import prepare_payment_sync_data
+            from apps.module.tally.views.payment_bills import payment_sync_payload
             if analyzed_bill.payment_mode_id is None:
                 return "Pick the bank ledger on the voucher."
-            prepared = prepare_payment_sync_data(analyzed_bill, organization)
+            prepared = payment_sync_payload(analyzed_bill, organization)
         elif kind == "tallyexpensebill":
             from apps.module.tally.views.expense_bills import prepare_expense_sync_data
             prepared = prepare_expense_sync_data(analyzed_bill, organization)

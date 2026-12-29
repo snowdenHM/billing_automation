@@ -8,6 +8,7 @@
 # Downstream Tally TCP/TDL handler must know how to route a Payment
 # voucher; the XML shape and ledger structure are unchanged.
 
+import copy
 import json
 import logging
 import os
@@ -423,6 +424,13 @@ def process_payment_analysis_data(bill, json_data, organization):
                 analyzed_bill.cgst = cgst_val
                 analyzed_bill.sgst = sgst_val
                 analyzed_bill.tds = tds_val
+                # Analysis reads TDS only, so a TCS picked before this
+                # re-analysis no longer describes the amount.
+                if analyzed_bill.tds_tcs_type == "TCS":
+                    analyzed_bill.tds_tcs_type = "TDS"
+                    analyzed_bill.tcs_rate = None
+                    analyzed_bill.tds_taxes = None
+                    analyzed_bill.tds_debit_or_credit = "credit"
                 analyzed_bill.total = total_val
                 analyzed_bill.igst_taxes = igst_tax_ledger
                 analyzed_bill.cgst_taxes = cgst_tax_ledger
@@ -1367,6 +1375,14 @@ def update_analyzed_payment_bill_data(analyzed_bill, analyzed_data, organization
                 if not final_amt or final_amt == 0:
                     setattr(analyzed_bill, fk_field, None)
 
+            tds_block = taxes_data.get('tds')
+            if isinstance(tds_block, dict) and tds_block.get('type') in ("TDS", "TCS"):
+                analyzed_bill.tds_tcs_type = tds_block['type']
+                analyzed_bill.tcs_rate = (
+                    _to_decimal(tds_block.get('rate'))
+                    if tds_block['type'] == "TCS" else None
+                )
+
         # Reverse charge is a property of the bill, not of any one tax
         # line. Only honoured when the key is present, so a client that
         # does not know about it cannot switch it off by omission.
@@ -2039,7 +2055,7 @@ def payment_bill_sync(request, org_id):
     #
     # Two builders exist per voucher type and they do not validate the
     # same things: this endpoint uses ``get_structured_payment_bill_data`` while the
-    # ``sync_bills`` feed Tally actually collects uses ``prepare_payment_sync_data``,
+    # ``sync_bills`` feed Tally actually collects uses ``payment_sync_payload``,
     # and only the latter refuses an unbalanced voucher. So a voucher
     # could be marked Synced here, show as Synced on screen for ever,
     # and be silently dropped from every feed the TCP bridge read —
@@ -2051,7 +2067,7 @@ def payment_bill_sync(request, org_id):
     # feed calls, and its result is discarded. It only moves the
     # refusal to the moment the person clicks Sync.
     try:
-        prepare_payment_sync_data(analyzed_bill, organization)
+        payment_sync_payload(analyzed_bill, organization)
     except ValueError as ve:
         return Response({
             'error': 'Voucher Cannot Be Posted',
@@ -2218,7 +2234,7 @@ def payment_bills_sync_list(request, org_id):
     skipped = []
     for analyzed_bill in analyzed_bills:
         try:
-            sync_data = prepare_payment_sync_data(analyzed_bill, organization)
+            sync_data = payment_sync_payload(analyzed_bill, organization)
         except ValueError as ve:
             # Bill has a missing-COA balancing issue. Skip it — the FE
             # detail page for that bill will surface the same error on
@@ -2249,6 +2265,28 @@ def payment_bills_sync_list(request, org_id):
     return HttpResponse(xml_payload, content_type='application/xml; charset=utf-8')
 
 
+
+
+def payment_sync_payload(analyzed_bill, organization):
+    """The payload Tally gets: ``prepare_payment_sync_data``, minding TCS.
+
+    That function works out what the bank paid as the invoice total less or
+    plus the TDS. TCS is charged by the supplier, so it is already in the
+    invoice total and must not move it again. It is taken out of the total
+    going in, and the bank line comes out as exactly the invoice total.
+    """
+    if analyzed_bill.tds_tcs_type != "TCS" or not analyzed_bill.tds:
+        return prepare_payment_sync_data(analyzed_bill, organization)
+
+    same_side = (
+        (analyzed_bill.tds_debit_or_credit or "credit")
+        == (analyzed_bill.vendor_debit_or_credit or "credit")
+    )
+    bill = copy.copy(analyzed_bill)
+    bill.total = (bill.total or Decimal("0")) + (bill.tds if same_side else -bill.tds)
+    prepared = prepare_payment_sync_data(bill, organization)
+    prepared["data"]["total_amount"] = f"{analyzed_bill.total or 0:.2f}"
+    return prepared
 
 
 def prepare_payment_sync_data(analyzed_bill, organization):

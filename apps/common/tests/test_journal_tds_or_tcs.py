@@ -13,7 +13,7 @@ from rest_framework.test import APITestCase
 from apps.common.services.suggestions import learnable_fields
 from apps.module.tally.models import (
     Ledger, ParentLedger, TallyExpenseAnalyzedBill, TallyExpenseAnalyzedProduct,
-    TallyExpenseBill, TallyPaymentAnalyzedBill,
+    TallyExpenseBill, TallyPaymentAnalyzedBill, TallyReceiptAnalyzedBill,
 )
 from apps.module.tally.views.expense_bills import prepare_expense_sync_data
 from apps.organizations.models import Organization, OrgMembership
@@ -153,17 +153,29 @@ class JournalTdsOrTcsTests(APITestCase):
         self.analysed.tds_tcs_type = "TCS"
         self.assertNotIn("tds_taxes", learnable_fields(self.analysed))
 
-    def test_moving_to_a_payment_does_not_turn_tcs_into_tds(self):
+    def move(self, to):
         self.verify(tax=self.tcs_block(), total="3610.80", vendor_amount="3610.80")
         # A verified bill cannot be moved; one put back to Analysed can.
         TallyExpenseBill.objects.filter(pk=self.bill.pk).update(status="Analysed")
         response = self.client.post(
             reverse("tally:tally-bills-move", args=[self.org.id]),
-            {"from": "expense", "to": "payment", "bill_ids": [str(self.bill.id)]},
+            {"from": "expense", "to": to, "bill_ids": [str(self.bill.id)]},
             format="json",
         )
         self.assertEqual(response.data["successful_moves"], 1, response.data)
+
+    def test_a_payment_keeps_the_tcs_when_the_voucher_moves_there(self):
+        self.move("payment")
         moved = TallyPaymentAnalyzedBill.objects.get(organization=self.org)
+        self.assertEqual(
+            (moved.tds_tcs_type, moved.tcs_rate, moved.tds, moved.tds_debit_or_credit),
+            ("TCS", Decimal("2"), Decimal("70.80"), "debit"),
+        )
+        self.assertFalse(moved.other_adjustment)
+
+    def test_a_receipt_cannot_hold_tcs_so_it_becomes_an_adjustment(self):
+        self.move("receipt")
+        moved = TallyReceiptAnalyzedBill.objects.get(organization=self.org)
         self.assertFalse(moved.tds)
         self.assertEqual(moved.other_adjustment, Decimal("70.80"))
         self.assertEqual(moved.other_adjustment_debit_or_credit, "debit")

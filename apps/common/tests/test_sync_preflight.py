@@ -31,7 +31,7 @@ SECTIONS = [
     ("vendor_bills.py", "vendor_bill_sync", "prepare_sync_data"),
     ("sales_bills.py", "sales_bill_sync", "prepare_sync_data"),
     ("expense_bills.py", "expense_bill_sync", "prepare_expense_sync_data"),
-    ("payment_bills.py", "payment_bill_sync", "prepare_payment_sync_data"),
+    ("payment_bills.py", "payment_bill_sync", "payment_sync_payload"),
     ("receipt_bills.py", "receipt_bill_sync", "prepare_receipt_sync_data"),
 ]
 

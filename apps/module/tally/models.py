@@ -2224,6 +2224,20 @@ class TallyPaymentAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
         choices=DebitCredit.choices, max_length=10, blank=True, null=True, default=DebitCredit.DEBIT,
     )
 
+    # TDS or TCS, in the same columns — see TallyExpenseAnalyzedBill.
+    class TdsTcsType(models.TextChoices):
+        TDS = "TDS", "TDS"
+        TCS = "TCS", "TCS"
+
+    tds_tcs_type = models.CharField(
+        choices=TdsTcsType.choices, max_length=3, default=TdsTcsType.TDS,
+        verbose_name="TDS or TCS",
+        help_text="Which of the two the TDS amount and ledger hold.",
+    )
+    tcs_rate = models.DecimalField(
+        max_digits=6, decimal_places=3, blank=True, null=True,
+        verbose_name="TCS rate (%)",
+    )
     tds = models.DecimalField(max_digits=12, decimal_places=2, blank=True, null=True, default=Decimal("0"))
     tds_taxes = models.ForeignKey(
         Ledger, on_delete=models.CASCADE, blank=True, null=True,
