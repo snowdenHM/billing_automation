@@ -202,6 +202,15 @@ def statement_preview(request, org_id, statement_id):
     })
 
 
+def _already_analysed(message):
+    """Analyze and Delete both close once a statement is analysed."""
+    return Response(
+        {"error": "Already analysed", "message": message,
+         "error_code": "STATEMENT_ALREADY_ANALYSED"},
+        status=status.HTTP_409_CONFLICT,
+    )
+
+
 @extend_schema(
     summary="Analyze a statement's transactions",
     description="Create BankTransaction rows from the statement.",
@@ -224,6 +233,9 @@ def statement_analyze(request, org_id, statement_id):
              "error_code": "STATEMENT_NOT_FOUND"},
             status=status.HTTP_404_NOT_FOUND,
         )
+
+    if statement.status == BankStatement.Status.ANALYSED:
+        return _already_analysed("This statement is already analysed.")
 
     supplied = request.data.get("column_map")
     if not supplied:
@@ -283,6 +295,9 @@ def statement_delete(request, org_id, statement_id):
              "error_code": "STATEMENT_HAS_SYNCED_ROWS"},
             status=status.HTTP_409_CONFLICT,
         )
+
+    if statement.status == BankStatement.Status.ANALYSED:
+        return _already_analysed("An analysed statement cannot be deleted.")
 
     statement.file.delete(save=False)
     statement.delete()

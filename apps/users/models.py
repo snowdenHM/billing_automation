@@ -62,6 +62,10 @@ class User(AbstractUser):
         full_name = f"{self.first_name} {self.last_name}"
         return full_name.strip()
 
+    def get_display_name(self) -> str:
+        """The person's name, or the email of an account that has none."""
+        return self.get_full_name() or self.email
+
     def get_short_name(self) -> str:
         """Return the first name."""
         return self.first_name

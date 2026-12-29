@@ -55,6 +55,7 @@ class Gst2ARowSerializer(serializers.ModelSerializer):
 
 class Gst2AImportSerializer(serializers.ModelSerializer):
     uploaded_by_email = serializers.CharField(source="uploaded_by.email", default=None, read_only=True)
+    uploaded_by_name = serializers.CharField(source="uploaded_by.get_display_name", default=None, read_only=True)
     pending_count = serializers.SerializerMethodField()
 
     class Meta:
@@ -62,7 +63,7 @@ class Gst2AImportSerializer(serializers.ModelSerializer):
         fields = [
             "id", "original_name", "status", "parse_error", "invoice_count",
             "line_count", "subtotal_rows_skipped", "checksum_mismatches",
-            "uploaded_by_email", "pending_count", "created_at",
+            "uploaded_by_email", "uploaded_by_name", "pending_count", "created_at",
         ]
 
     def get_pending_count(self, obj) -> int:

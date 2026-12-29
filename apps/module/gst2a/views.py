@@ -58,7 +58,9 @@ def _rows_queryset(organization):
 @permission_classes([IsAuthenticated, HasOrgPermission])
 def gst2a_imports_list(request, org_id):
     organization = get_organization_from_request(request, org_id)
-    imports = Gst2AImport.objects.filter(organization=organization)
+    imports = Gst2AImport.objects.filter(
+        organization=organization,
+    ).select_related("uploaded_by")
     return Response(Gst2AImportSerializer(imports, many=True).data)
 
 

@@ -16,7 +16,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from rest_framework import status
-from rest_framework.test import APITestCase
+from rest_framework.test import APIClient, APITestCase
 
 from apps.module.tally.models import (
     Ledger, ParentLedger, TallyExpenseAnalyzedBill, TallyExpenseBill,
@@ -509,3 +509,19 @@ class TaxLedgerMatchingTests(TestCase):
         self._import([base, total_row(base)])
         stored = Gst2ARow.objects.get(organization=self.org)
         self.assertIsNone(stored.expense_ledger)
+
+
+class ImportListTests(Gst2AImportTestBase):
+    def test_the_list_says_who_uploaded_and_when(self):
+        for user in (self.user, None):
+            Gst2AImport.objects.create(
+                organization=self.org, original_name="2a.xlsx",
+                content_hash=f"list-{user}", uploaded_by=user,
+            )
+        client = APIClient()
+        client.force_authenticate(user=self.user)
+        listed = client.get(reverse("gst2a:imports-list", args=[self.org.id])).data
+        self.assertEqual(
+            {i["uploaded_by_name"] for i in listed}, {self.user.email, None},
+        )
+        self.assertTrue(all(i["created_at"] for i in listed))

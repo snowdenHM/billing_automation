@@ -5,7 +5,7 @@ from .models import BankColumnMapping, BankStatement, BankTransaction
 
 class BankStatementSerializer(serializers.ModelSerializer):
     bank_ledger_name = serializers.CharField(source="bank_ledger.name", read_only=True)
-    uploaded_by_name = serializers.CharField(source="uploaded_by.email", read_only=True)
+    uploaded_by_name = serializers.CharField(source="uploaded_by.get_display_name", default=None, read_only=True)
     transaction_count = serializers.IntegerField(read_only=True)
     file_url = serializers.SerializerMethodField()
 

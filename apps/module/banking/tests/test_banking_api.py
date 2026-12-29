@@ -170,6 +170,62 @@ class BankingApiTests(BankingFixture):
             status.HTTP_409_CONFLICT,
         )
 
+    def _uploaded(self):
+        response = self.client.post(
+            self._url("statements-upload"),
+            {"file": upload("icici.xlsx", build_statement_xlsx()),
+             "bank_ledger": str(self.icici.id)},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        return response.data["id"]
+
+    def test_an_analysed_statement_cannot_be_analysed_again_or_deleted(self):
+        statement_id = self._uploaded()
+        analyze = self._url("statement-analyze", statement_id=statement_id)
+        self.assertEqual(
+            self.client.post(analyze, {"column_map": MAP}, format="json").status_code,
+            status.HTTP_200_OK,
+        )
+        for response in (
+            self.client.post(analyze, {"column_map": MAP}, format="json"),
+            self.client.delete(self._url("statement-delete", statement_id=statement_id)),
+        ):
+            self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+            self.assertEqual(response.data["error_code"], "STATEMENT_ALREADY_ANALYSED")
+        self.assertEqual(
+            BankTransaction.objects.filter(statement_id=statement_id).count(), 5,
+        )
+
+    def test_a_failed_analysis_can_be_retried_and_a_draft_deleted(self):
+        statement_id = self._uploaded()
+        analyze = self._url("statement-analyze", statement_id=statement_id)
+        wrong = self.client.post(analyze, {"column_map": {"date": 2}}, format="json")
+        self.assertEqual(wrong.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(
+            self.client.post(analyze, {"column_map": MAP}, format="json").status_code,
+            status.HTTP_200_OK,
+        )
+        draft = self._uploaded()
+        self.assertEqual(
+            self.client.delete(self._url("statement-delete", statement_id=draft)).status_code,
+            status.HTTP_204_NO_CONTENT,
+        )
+
+    def test_the_list_says_who_uploaded_and_when(self):
+        self._uploaded()
+        listed = self.client.get(self._url("statements-list")).data["results"][0]
+        self.assertEqual(listed["uploaded_by_name"], self.user.email)
+        self.assertTrue(listed["created_at"])
+        self.user.first_name, self.user.last_name = "Asha", "Rao"
+        self.user.save()
+        listed = self.client.get(self._url("statements-list")).data["results"][0]
+        self.assertEqual(listed["uploaded_by_name"], "Asha Rao")
+        # The person's account may be gone by the time the list is read.
+        BankStatement.objects.update(uploaded_by=None)
+        listed = self.client.get(self._url("statements-list")).data["results"][0]
+        self.assertIsNone(listed["uploaded_by_name"])
+
     def test_upload_without_a_bank_account_is_refused(self):
         response = self.client.post(
             self._url("statements-upload"),
