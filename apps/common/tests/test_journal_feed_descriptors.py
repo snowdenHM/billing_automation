@@ -139,6 +139,26 @@ class JournalFeedDescriptorTests(SimpleTestCase):
                 self.assertEqual(feed.code, feed.kind.upper())
                 self.assertEqual(feed.label, feed.kind.capitalize())
 
+    def test_every_feed_fills_the_hooks_the_shared_views_call(self):
+        """A None here is a TypeError at the first real request.
+
+        The shared bodies call these without checking. The expense feed
+        reached this file with five of them unset because it had been
+        wired up one function at a time.
+        """
+        hooks = (
+            "update_analysed", "structured_data", "request_serializer",
+            "analysed_serializer", "process_existing", "analyze_with_ai",
+            "check_duplicate", "sync_request_serializer", "sync_payload",
+        )
+        for feed in FEEDS:
+            for hook in hooks:
+                with self.subTest(feed=feed.kind, hook=hook):
+                    self.assertIsNotNone(
+                        getattr(feed, hook),
+                        f"{feed.kind} leaves {hook} unset",
+                    )
+
     def test_no_two_feeds_share_a_model(self):
         for attr in ("bill_model", "analysed_model", "product_model",
                      "consolidated_model", "gst_line_model"):

@@ -1333,10 +1333,35 @@ def process_journal_analysis_data(bill, json_data, organization, feed):
         tds_val = _to_decimal(relevant_data.get('tds', 0))
         total_val = _to_decimal(relevant_data.get('total', 0))
 
-        # The party slot is left BLANK by design (product spec) — the
-        # operator picks the Bank/Cash ledger. Auto-selecting a party
-        # ledger here would defeat that flow, so the lookup is skipped.
         party_ledger = None
+        if feed.party_from_document:
+            from_data = relevant_data.get('from', {})
+            if isinstance(from_data, dict):
+                company_name = str(from_data.get('name', '')).strip()
+                party_gst_number = str(from_data.get('gst_number', '')).strip()
+            else:
+                company_name = str(from_data).strip()
+                party_gst_number = ''
+            party_ledger = find_journal_party_ledger(
+                company_name, organization, party_gst=party_gst_number,
+            )
+            if party_ledger is None:
+                # The GSTIN is the matching key, so it is the thing
+                # somebody debugging this wants — but it is also the
+                # party's tax identity, and this line is the last one on
+                # the Tally side still reaching the production log with a
+                # party's details on it. Logged masked: enough to
+                # recognise which GSTIN was tried, not enough to be a
+                # record of who this client buys from.
+                _gst = str(party_gst_number or "")
+                _gst_masked = f"{_gst[:2]}…{_gst[-2:]}" if len(_gst) >= 6 else "none"
+                logger.warning(
+                    "No party ledger matched for bill %s (GSTIN %s)",
+                    getattr(bill, "id", "unknown"), _gst_masked,
+                )
+        # On the money feeds the slot is left BLANK by design (product
+        # spec) — the operator picks the Bank/Cash ledger, and
+        # auto-selecting a party here would defeat that flow.
 
         if igst_val > 0:
             gst_type = analysed_model.GSTType.IGST
