@@ -34,7 +34,9 @@ from apps.module.tally.models import (
 BILL_TYPES = [
     (TallyVendorBill, "to", "purchase"),
     (TallySalesBill, "from", "sales"),
-    (TallyReceiptBill, "from", "receipt"),
+    # "to", not "from" — see validate_receipt_bill_ownership in
+    # tally/views/receipt_bills.py.
+    (TallyReceiptBill, "to", "receipt"),
     (TallyPaymentBill, "to", "payment"),
     (TallyExpenseBill, "to", "journal"),
 ]

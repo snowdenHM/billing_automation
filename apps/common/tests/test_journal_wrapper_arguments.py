@@ -103,12 +103,24 @@ class JournalWrapperArgumentTests(SimpleTestCase):
     def test_the_ownership_field_each_feed_reads(self):
         """Which side of the document carries the organisation's own name.
 
-        On a Journal Entry and a payment the organisation is the one being
-        billed, so it is the document's ``to``. On a receipt the
-        organisation issued the document, so it is the ``from``. Reading
-        the wrong side passes another company's bill as the org's own.
+        All three journal feeds read ``to``. For a Journal Entry and a payment
+        that is also what accounting says: the organisation is the one being
+        billed.
+
+        A receipt is the exception to the theory. By the books the
+        organisation issues it, so it should be the ``from`` — and this test
+        asserted exactly that until the production counts came in: of 22
+        analysed receipts, **none** had the organisation under ``from`` and
+        **17** had it under ``to``. Operators attach the document addressed to
+        them, not a receipt they issued, so ``from`` marked all 22 External and
+        blocked every receipt record. Purchase scores 196 of 227 on ``to`` and
+        sales 16 of 29 on ``from``, so those rules are right and the
+        measurement is sound.
+
+        Reading the wrong side either passes another company's bill as the
+        org's own, or — as happened here — rejects the org's own bills.
         """
-        expected = {"expense": "to", "payment": "to", "receipt": "from"}
+        expected = {"expense": "to", "payment": "to", "receipt": "to"}
         for feed, field in expected.items():
             with self.subTest(feed=feed):
                 src = self.source(feed)

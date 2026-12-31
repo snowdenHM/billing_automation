@@ -211,12 +211,29 @@ def analyze_receipt_bill_with_ai(bill, organization):
 def validate_receipt_bill_ownership(json_data, organization):
     """Validate if the receipt bill belongs to the organization — delegates to shared service.
 
-    Checks the ``from`` field: a receipt is issued by the organisation, and
-    ``to`` is the customer who paid. Lenient when no issuer info is present.
+    Checks the ``to`` field, like the purchase, payment and Journal Entry
+    feeds, and unlike sales.
+
+    Accounting theory says the opposite: a receipt is issued BY the
+    organisation, so the organisation should be the ``from``. The production
+    data says otherwise, and it is not close. Of 22 analysed receipts, **none**
+    had the organisation under ``from`` and **17** had it under ``to`` — what
+    operators actually attach to a receipt voucher is a document addressed to
+    them, not a receipt they issued. Checking ``from`` marked all 22 External,
+    which lit the red badge and blocked every receipt record.
+
+    (Purchase scores 196 of 227 on ``to`` and sales 16 of 29 on ``from``, so
+    those rules are right and the measurement is sound.)
+
+    If the intent is that a receipt voucher should carry the organisation's own
+    issued receipt, then the documents in this feed are the thing to fix, not
+    this check.
+
+    Lenient when the ``to`` party is absent.
     """
     from apps.common.services.ownership import validate_bill_ownership_simple
     return validate_bill_ownership_simple(
-        json_data, organization, check_field='from', allow_empty=True,
+        json_data, organization, check_field='to', allow_empty=True,
         bill_type='receipt bill',
     )
 
@@ -566,7 +583,8 @@ RECEIPT_FEED = JournalFeed(
     emit_ledger_extras=RECEIPT_EMIT_LEDGER_EXTRAS,
     tds_side="debit",
     has_tcs=False,
-    ownership_field="from",
+    # See validate_receipt_bill_ownership above for why this is "to".
+    ownership_field="to",
     category_default="General Receipts",
     line_ledger_type="SALES",
     has_reverse_charge=False,

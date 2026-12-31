@@ -52,7 +52,9 @@ OWNERSHIP_PARTY = {
     "TallyExpenseBill": ("to", "expense bill"),
     "TallyPaymentBill": ("to", "payment bill"),
     "TallySalesBill": ("from", "sales invoice"),
-    "TallyReceiptBill": ("from", "receipt bill"),
+    # "to", not "from" — see validate_receipt_bill_ownership in
+    # views/receipt_bills.py for the production counts behind that.
+    "TallyReceiptBill": ("to", "receipt bill"),
 }
 
 
@@ -275,7 +277,9 @@ class BaseTallyBillSerializer(serializers.ModelSerializer):
         # Calculate on-the-fly if not set and analysed_data exists
         if obj.analysed_data and obj.organization:
             try:
-                validation_result = self._validate_ownership(obj.analysed_data, obj.organization)
+                validation_result = self._validate_ownership(
+                    obj.analysed_data, obj.organization, type(obj).__name__,
+                )
                 if validation_result and isinstance(validation_result, tuple) and len(validation_result) >= 2:
                     belongs_to_org, _ = validation_result
                     return belongs_to_org
@@ -311,10 +315,24 @@ class BaseTallyBillSerializer(serializers.ModelSerializer):
         return obj.description or "Not analyzed yet"
 
     @staticmethod
-    def _validate_ownership(json_data, organization):
-        """Delegate to shared ownership validation service."""
+    def _validate_ownership(json_data, organization, bill_class_name=None):
+        """Delegate to shared ownership validation service.
+
+        Takes the party side from ``OWNERSHIP_PARTY`` rather than hardcoding
+        one. It used to pass ``'from'`` for every bill type, which is right
+        only for sales; the branch that reaches here is dead today (see
+        ``get_bill_belong_your_org``) but it would have been wrong on four
+        feeds out of five the moment it woke up.
+        """
         from apps.common.services.ownership import validate_bill_ownership_simple
-        return validate_bill_ownership_simple(json_data, organization, check_field='from')
+
+        check_field, bill_type = OWNERSHIP_PARTY.get(
+            bill_class_name, ("to", "bill"),
+        )
+        return validate_bill_ownership_simple(
+            json_data, organization, check_field=check_field,
+            allow_empty=True, bill_type=bill_type,
+        )
 
 
 # ============================================================================

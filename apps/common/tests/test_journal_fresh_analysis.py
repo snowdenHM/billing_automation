@@ -77,12 +77,14 @@ class FreshJournalAnalysisTests(TestCase):
         return bill, process_receipt_analysis_data(bill, payload, self.org)
 
     def _own_document(self, kind):
-        """A document this feed should accept as ours."""
-        if kind == "payment":
-            # Issued to us by someone else.
-            return self._payload(issuer=STRANGER, recipient=self._ours())
-        # Issued by us to a customer.
-        return self._payload(issuer=self._ours(), recipient=STRANGER)
+        """A document this feed should accept as ours.
+
+        Both read ``to``: what operators attach to either voucher is a
+        document addressed to the organisation. See
+        ``validate_receipt_bill_ownership`` for the production counts that
+        settled the receipt side.
+        """
+        return self._payload(issuer=STRANGER, recipient=self._ours())
 
     # -- Correction 28 -------------------------------------------------
     def test_a_payment_credits_a_freshly_analysed_tds_amount(self):
@@ -111,9 +113,13 @@ class FreshJournalAnalysisTests(TestCase):
     def test_each_feed_reads_its_own_side_for_ownership(self):
         """Swap the parties and the check has to notice.
 
-        A payment whose ``to`` is a stranger is not ours; a receipt whose
-        ``from`` is a stranger is not ours. Reading the wrong side passes
-        a document that belongs to somebody else.
+        A payment or a receipt whose ``to`` is a stranger is not ours,
+        however the ``from`` reads. Reading the wrong side either passes a
+        document that belongs to somebody else, or rejects the
+        organisation's own — which is what the receipt feed did, reading
+        ``from``, until the production counts came in: of 22 analysed
+        receipts none had the organisation under ``from`` and 17 had it
+        under ``to``.
 
         The log line was the only observable when this was written: the
         verdict was assigned to ``ownership_validation_*``, which is on no
@@ -122,9 +128,11 @@ class FreshJournalAnalysisTests(TestCase):
         frontend acts on, the log because it is what a support request is
         read from.
         """
+        # The organisation on the side the feed does NOT read, a stranger on
+        # the side it does.
         wrong = {
             "payment": self._payload(issuer=self._ours(), recipient=STRANGER),
-            "receipt": self._payload(issuer=STRANGER, recipient=self._ours()),
+            "receipt": self._payload(issuer=self._ours(), recipient=STRANGER),
         }
         for kind in ("payment", "receipt"):
             with self.subTest(feed=kind, document="someone else's"):

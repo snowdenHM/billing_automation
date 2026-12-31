@@ -63,25 +63,35 @@ class JournalOwnershipFlagTests(TestCase):
             organization=cls.org, name="Office Expenses", parent=cls.group,
         )
 
-    def bill(self, kind):
+    def bill(self, kind, tag=""):
+        # The name is unique per organisation, so a test that builds more than
+        # one bill for the same feed has to vary it.
         return MODELS[kind].objects.create(
-            organization=self.org, bill_munshi_name=f"OWN-{kind}",
+            organization=self.org, bill_munshi_name=f"OWN-{kind}{tag}",
             uploaded_by=self.user, analysed_data={},
         )
 
-    def payload(self, party_name):
-        """A payload naming *party_name* on the side the feed reads.
+    def payload(self, party_name, side="both"):
+        """A payload naming *party_name* as the party.
 
-        The Journal Entry and the payment read ``to`` — the organisation
-        is the one being billed. The receipt reads ``from`` — the
-        organisation issued it. Both sides are filled with the same name
-        so one payload serves all three feeds.
+        All three journal feeds read ``to``. ``side="both"`` fills both sides
+        with the same name, which keeps the flag-is-stored tests short — but it
+        is also why they passed while the receipt feed read the wrong side, so
+        anything testing *which* side decides must pass ``side="to"`` or
+        ``side="from"`` instead.
         """
+        other = "Unrelated Third Party Pvt Ltd"
         return {
             "invoiceNumber": "OWN-1",
             "dateIssued": "2026-12-01",
-            "from": {"name": party_name, "gst_number": ""},
-            "to": {"name": party_name, "gst_number": ""},
+            "from": {
+                "name": party_name if side in ("both", "from") else other,
+                "gst_number": "",
+            },
+            "to": {
+                "name": party_name if side in ("both", "to") else other,
+                "gst_number": "",
+            },
             "expenses": [
                 {"description": "Rent", "amount": 1000, "category": "Rent"},
             ],
@@ -140,4 +150,43 @@ class JournalOwnershipFlagTests(TestCase):
                     bill.bill_belong_your_org,
                     "the stored-payload path never re-read ownership, so a "
                     "voucher kept whatever verdict it was given first",
+                )
+
+    def test_the_side_each_feed_reads_is_the_side_that_decides(self):
+        """A one-sided payload, which is what the real documents look like.
+
+        The other tests here name the organisation on both sides, so they pass
+        whichever side the feed reads. That is how the receipt feed shipped
+        reading ``from``: of 22 analysed receipts on production, none had the
+        organisation under ``from`` and 17 had it under ``to``, so every
+        receipt came up External and every receipt record was blocked.
+
+        These two cases are one-sided on purpose and would have caught it.
+        """
+        for kind in MODELS:
+            with self.subTest(feed=kind, org_on="to"):
+                bill = self.bill(kind, "-to")
+                process_journal_analysis_data(
+                    bill, self.payload("Northwind Traders", side="to"),
+                    self.org, feed_for(kind),
+                )
+                bill.refresh_from_db()
+                self.assertTrue(
+                    bill.bill_belong_your_org,
+                    "the organisation is the document's `to`, which is the "
+                    "side this feed reads, yet the voucher came up External",
+                )
+
+        for kind in MODELS:
+            with self.subTest(feed=kind, org_on="from"):
+                bill = self.bill(kind, "-from")
+                process_journal_analysis_data(
+                    bill, self.payload("Northwind Traders", side="from"),
+                    self.org, feed_for(kind),
+                )
+                bill.refresh_from_db()
+                self.assertFalse(
+                    bill.bill_belong_your_org,
+                    "the `to` party is another company, so this document is "
+                    "not the organisation's own however the `from` reads",
                 )

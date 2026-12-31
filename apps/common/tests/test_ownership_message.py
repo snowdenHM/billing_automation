@@ -33,6 +33,9 @@ class OwnershipMessageTests(SimpleTestCase):
             (TallyVendorBill, "vendor bill"),
             (TallyExpenseBill, "expense bill"),
             (TallyPaymentBill, "payment bill"),
+            # A receipt reads `to` as well — see
+            # validate_receipt_bill_ownership for the production counts.
+            (TallyReceiptBill, "receipt bill"),
         ):
             with self.subTest(model=model.__name__):
                 self.assertEqual(
@@ -41,14 +44,13 @@ class OwnershipMessageTests(SimpleTestCase):
                     f"(GST No: 06AAACI1195H1ZQ)" + TAIL,
                 )
 
-    def test_sales_and_receipt_name_the_seller(self):
-        for model in (TallySalesBill, TallyReceiptBill):
-            with self.subTest(model=model.__name__):
-                self.assertEqual(
-                    describe(model),
-                    "This bill is issued by Sharma Traders "
-                    "(GST No: 07AAACS1111A1Z1)" + TAIL,
-                )
+    def test_a_sales_invoice_names_the_seller(self):
+        """Sales is the one feed that reads ``from``, so its wording differs."""
+        self.assertEqual(
+            describe(TallySalesBill),
+            "This bill is issued by Sharma Traders "
+            "(GST No: 07AAACS1111A1Z1)" + TAIL,
+        )
 
     def test_a_bill_flagged_under_the_old_wording_shows_the_new_one(self):
         text = describe(
