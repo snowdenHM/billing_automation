@@ -587,7 +587,7 @@ def find_or_create_tally_vendor_ledger(vendor_name, vendor_data, organization,
         if tally_config:
             vendor_parents = getattr(tally_config, party_parents_field).all()
             if vendor_parents.exists():
-                parent_ledger = vendor_parents.first()
+                parent_ledger = _pick_parent_group(vendor_parents)
 
         if not parent_ledger:
             if not create_default_parent:
@@ -748,7 +748,13 @@ def find_or_create_tally_tax_ledger(ledger_name, tax_type, organization):
                     continue
                 parents = _rel.all()
                 if parents.exists():
-                    parent_ledger = parents.first()
+                    # An adhoc expense ledger belongs with the indirect
+                    # expenses, not the direct ones; the stock config
+                    # offers both.
+                    parent_ledger = _pick_parent_group(
+                        parents,
+                        prefer=('indirect',) if key == 'ADHOC' else (),
+                    )
                     break
             if parent_ledger is None:
                 # Last-resort fallback: union of GST parents so an unknown
@@ -758,7 +764,7 @@ def find_or_create_tally_tax_ledger(ledger_name, tax_type, organization):
                             tally_config.cgst_parents.all() |
                             tally_config.sgst_parents.all())
                 if combined.exists():
-                    parent_ledger = combined.first()
+                    parent_ledger = _pick_parent_group(combined)
 
         if not parent_ledger:
             parent_ledger, _ = ParentLedger.objects.get_or_create(
@@ -777,6 +783,26 @@ def find_or_create_tally_tax_ledger(ledger_name, tax_type, organization):
     except Exception as e:
         logger.error(f"Error finding/creating tax ledger: {str(e)}")
         return None
+
+
+def _pick_parent_group(parents, prefer=()):
+    """One parent group out of a configured slot, picked the same way twice.
+
+    ``ParentLedger`` has a UUID primary key and no ordering, so a bare
+    ``.first()`` on a slot holding more than one group returned whichever
+    UUID happened to sort lower — a different group from one request to
+    the next. The stock config seeds the Journal Entry's adhoc slot with
+    both Direct Expenses and Indirect Expenses, so a line ledger created
+    on the fly landed in either of them at random.
+
+    ``prefer`` names the group this ledger type belongs in when the slot
+    offers a choice; otherwise the groups are taken in name order.
+    """
+    for word in prefer:
+        hit = parents.filter(parent__icontains=word).order_by('parent').first()
+        if hit:
+            return hit
+    return parents.order_by('parent').first()
 
 
 # ============================================================================

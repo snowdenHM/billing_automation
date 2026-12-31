@@ -72,7 +72,7 @@ class TallySyncGateCoverageTests(SimpleTestCase):
         shared_journal_sync = (journal_common, "sync_journal_bill")
         views = {
             "vendor": (vendor_bills, "vendor_bill_sync", None),
-            "expense": (expense_bills, "expense_bill_sync", None),
+            "expense": (expense_bills, "expense_bill_sync", shared_journal_sync),
             "payment": (payment_bills, "payment_bill_sync", shared_journal_sync),
             "receipt": (receipt_bills, "receipt_bill_sync", shared_journal_sync),
             "sales": (sales_bills, "sales_bill_sync", None),

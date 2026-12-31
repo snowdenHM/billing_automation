@@ -30,17 +30,18 @@ VIEWS = pathlib.Path(__file__).resolve().parents[2] / "module" / "tally" / "view
 SECTIONS = [
     ("vendor_bills.py", "vendor_bill_sync", "prepare_sync_data"),
     ("sales_bills.py", "sales_bill_sync", "prepare_sync_data"),
-    ("expense_bills.py", "expense_bill_sync", "prepare_expense_sync_data"),
-    # The payment and receipt views are one-line wrappers over the shared
-    # journal body, so the ordering property lives there. Each feed names
-    # its own builder through ``sync_payload`` — the payment one wraps the
-    # raw builder to keep TCS out of the bank line.
+    # All three journal views (the Journal Entry — named "expense" in the
+    # code — plus payment and receipt) are one-line wrappers over the
+    # shared journal body, so the ordering property lives there. Each
+    # feed names its own builder through ``sync_payload`` — the payment
+    # one wraps the raw builder to keep TCS out of the bank line.
     ("journal_common.py", "sync_journal_bill", "feed.sync_payload"),
 ]
 
 # Views whose whole body is a delegation: they must actually call the
 # shared one, or the row above is checking something they do not use.
 DELEGATES = [
+    ("expense_bills.py", "expense_bill_sync", "sync_journal_bill"),
     ("payment_bills.py", "payment_bill_sync", "sync_journal_bill"),
     ("receipt_bills.py", "receipt_bill_sync", "sync_journal_bill"),
 ]

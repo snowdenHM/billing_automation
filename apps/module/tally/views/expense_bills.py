@@ -62,6 +62,8 @@ from .journal_common import (
     process_existing_journal_analysis_data,
     extract_journal_bill_number,
     journal_sync_external_handler,
+    journal_bills_sync_list,
+    sync_journal_bill,
     sync_journal_bill_external,
     verify_journal_bill,
 )
@@ -638,140 +640,7 @@ def get_structured_expense_bill_data(analyzed_bill, organization):
 @permission_classes([IsAuthenticated, HasOrgPermission])
 def expense_bill_sync(request, org_id):
     """Sync verified expense bill with Tally"""
-    serializer = ExpenseBillSyncRequestSerializer(data=request.data)
-    if not serializer.is_valid():
-        return Response({
-            'error': 'Invalid Sync Request',
-            'message': 'The expense bill sync request data is invalid. Please ensure the bill_id is provided and valid.',
-            'details': serializer.errors,
-            'error_code': 'INVALID_EXPENSE_SYNC_REQUEST'
-        }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
-
-    bill_id = serializer.validated_data['bill_id']
-    organization = get_organization_from_request(request, org_id)
-
-    try:
-        bill = TallyExpenseBill.objects.alive().get(id=bill_id, organization=organization)
-
-        blocked = approval_service.gate_sync(bill, organization)
-        if blocked:
-            message, code = blocked
-            return Response({
-                'error': 'Approval Required',
-                'message': message,
-                'error_code': code,
-            }, status=status.HTTP_409_CONFLICT)
-        analyzed_bill = TallyExpenseAnalyzedBill.objects.get(selected_bill=bill)
-    except (TallyExpenseBill.DoesNotExist, TallyExpenseAnalyzedBill.DoesNotExist):
-        return Response({
-            'error': 'Expense Bill or Analysis Data Not Found',
-            'message': f'Expense bill with ID {bill_id} or its analyzed data not found. Please ensure the expense bill exists and has been analyzed.',
-            'error_code': 'EXPENSE_BILL_OR_ANALYSIS_NOT_FOUND'
-        }, status=status.HTTP_404_NOT_FOUND)
-
-    if bill.status != TallyExpenseBill.BillStatus.VERIFIED:
-        return Response({
-            'error': 'Expense Bill Not Ready for Sync',
-            'message': f'Expense bill must be in "Verified" status to sync with Tally. Current status: {bill.status}. Please verify the expense bill first.',
-            'current_status': bill.status,
-            'required_status': 'Verified',
-            'error_code': 'EXPENSE_BILL_NOT_VERIFIED'
-        }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
-
-    # Sync XML falls back to "Unknown Vendor" when vendor is null —
-    # posting that would create a literal "Unknown Vendor" ledger in Tally.
-    if analyzed_bill.vendor is None:
-        return Response({
-            'error': 'Vendor Not Selected',
-            'message': 'This bill has no vendor picked. Select an existing vendor or create a new one before syncing to Tally.',
-            'error_code': 'VENDOR_MISSING',
-        }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
-
-    # Master-sync check is advisory (see vendor_bills.py note).
-    from .bill_sync_guard import find_pending_masters
-    pending_masters = find_pending_masters(analyzed_bill)
-
-    # Pre-flight the feed's own builder before anything is marked Synced.
-    #
-    # Two builders exist per voucher type and they do not validate the
-    # same things: this endpoint uses ``get_structured_expense_bill_data`` while the
-    # ``sync_bills`` feed Tally actually collects uses ``prepare_expense_sync_data``,
-    # and only the latter refuses an unbalanced voucher. So a voucher
-    # could be marked Synced here, show as Synced on screen for ever,
-    # and be silently dropped from every feed the TCP bridge read —
-    # the skip is logged server-side and says nothing to the operator.
-    # Observed on a payment and a receipt voucher whose debits and
-    # credits did not agree.
-    #
-    # Running it here changes no payload: it is the same function the
-    # feed calls, and its result is discarded. It only moves the
-    # refusal to the moment the person clicks Sync.
-    try:
-        prepare_expense_sync_data(analyzed_bill, organization)
-    except ValueError as ve:
-        return Response({
-            'error': 'Voucher Cannot Be Posted',
-            'message': str(ve),
-            'error_code': 'SYNC_PAYLOAD_INVALID',
-        }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
-
-    try:
-        sync_data = get_structured_expense_bill_data(analyzed_bill, organization)
-
-        # Reset sync flags on every fresh attempt so the Tally Sync Status
-        # modal doesn't show a stale error from the previous try.
-        bill.status = TallyExpenseBill.BillStatus.SYNCED
-        bill.tally_synced = False
-        bill.tally_sync_message = ""
-        bill.save(update_fields=['status', 'tally_synced', 'tally_sync_message'])
-
-        # Queued, not posted. The POSTED event is written later by Tally's
-        # own status callback, which is the only thing that knows.
-        record_activity(
-            bill, BillActivity.Action.SYNC_REQUESTED,
-            actor=request.user, summary="Sent to Tally",
-        )
-
-        tally_state = "confirmed" if bill.tally_synced else "pending_tally"
-
-        try:
-            sync_response = expense_bill_sync_external_handler(sync_data, org_id, organization)
-            return Response({
-                "message": (
-                    "Expense bill queued for Tally sync"
-                    if tally_state == "pending_tally"
-                    else "Expense bill synced to Tally"
-                ),
-                "bill_id": str(bill_id),
-                "status": "Synced",
-                "tally_sync_status": tally_state,
-                "pending_masters": pending_masters,
-                "pending_masters_count": len(pending_masters),
-                "sync_data": sync_data,
-                "external_sync": sync_response
-            }, status=status.HTTP_200_OK)
-
-        except Exception as sync_error:
-            logger.warning(f"External expense sync failed but bill status updated: {str(sync_error)}")
-            return Response({
-                "message": "Expense bill queued for Tally sync (external handler failed)",
-                "bill_id": str(bill_id),
-                "status": "Synced",
-                "tally_sync_status": tally_state,
-                "pending_masters": pending_masters,
-                "pending_masters_count": len(pending_masters),
-                "sync_data": sync_data,
-                "external_sync_error": str(sync_error)
-            }, status=status.HTTP_200_OK)
-
-    except Exception as e:
-        logger.error(f"Expense bill sync failed: {str(e)}")
-        return Response({
-            'error': 'Expense Bill Sync Failed',
-            'message': 'The expense bill sync process encountered an error. This could be due to Tally system connectivity issues or invalid expense data. Please verify your data and try again.',
-            'details': str(e),
-            'error_code': 'EXPENSE_SYNC_FAILED'
-        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    return sync_journal_bill(request, org_id, EXPENSE_FEED)
 
 
 def expense_bill_sync_external_handler(sync_data, org_id, organization):
@@ -828,53 +697,7 @@ def expense_bills_by_status(request, org_id):
 @permission_classes([OrganizationAPIKeyOrBearerToken])
 def expense_bills_sync_list(request, org_id):
     """Get all synced expense bills with their products"""
-    organization = get_organization_from_request(request, org_id)
-
-    if not organization:
-        return Response(
-            {
-                'error': 'Organization Access Denied',
-                'message': f'Organization with ID {org_id} not found or you do not have access to it. Please check the organization ID and your API key permissions.',
-                'error_code': 'ORG_NOT_FOUND'
-            },
-            status=status.HTTP_404_NOT_FOUND
-        )
-
-    # Get all analyzed bills where the main bill status is "Synced" and tally_synced status is False
-    analyzed_bills = TallyExpenseAnalyzedBill.objects.filter(
-        organization=organization,
-        selected_bill__status=TallyExpenseBill.BillStatus.SYNCED,
-        selected_bill__tally_synced=False,
-        # Never hand a trashed bill to the Tally TCP bridge.
-        selected_bill__is_deleted=False,
-    ).select_related(
-        'selected_bill', 'vendor', 'igst_taxes', 'cgst_taxes', 'sgst_taxes'
-    ).prefetch_related(
-        'products__chart_of_accounts',
-        'consolidated_products__chart_of_accounts',
-        'gst_lines__ledger',
-    ).order_by('-created_at')[:SYNC_FEED_MAX_BILLS]
-
-    bills_data = []
-    for analyzed_bill in analyzed_bills:
-        sync_data = prepare_expense_sync_data(analyzed_bill, organization)
-        # Amounts are stored in the currency written on the document;
-        # Tally's connector only speaks INR. Convert here, at the edge,
-        # using the rate frozen on the bill rather than a fresh one —
-        # re-fetching would silently restate a voucher that has already
-        # been posted. Pure value substitution: no tag is added, removed
-        # or reordered, and an INR bill (rate 1) passes through untouched.
-        convert_sync_payload_to_inr(sync_data["data"], analyzed_bill.exchange_rate)
-        bills_data.append(sync_data["data"])
-
-    # Tally TCP/TDL consumes XML natively (see vendor_bills.py for the
-    # reasoning). The expense bill payload shape mirrors vendor bill but
-    # adds <voucher_type>Journal</voucher_type>, <debit_or_credit> on every
-    # <ledger>/<item>, and uses <expense_ledger> instead of <purchase_ledger>
-    # inside each <item>. ``_sync_data_to_xml`` is shared and already handles
-    # the optional ``debit_or_credit`` field.
-    xml_payload = _sync_data_to_xml(bills_data)
-    return HttpResponse(xml_payload, content_type='application/xml; charset=utf-8')
+    return journal_bills_sync_list(request, org_id, EXPENSE_FEED)
 
 
 def prepare_expense_sync_data(analyzed_bill, organization):
