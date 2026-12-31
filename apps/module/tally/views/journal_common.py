@@ -14,9 +14,11 @@ builds once at import time.
 import json
 import logging
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from datetime import datetime
 from typing import Any, Callable
 
+from django.conf import settings
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
@@ -27,6 +29,8 @@ from apps.common.services.activity import (
 )
 from apps.common.services.suggestions import remember_party_choices
 from apps.common.utils import get_organization_from_request, safe_get_nested
+
+from .helpers import _ledger_parent_name
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +98,16 @@ class JournalFeed:
     #: receipt takes in (Credit). Client correction: every GST row on a
     #: receipt is Credit by default.
     line_side: str = "debit"
+    #: The side the party row falls back to when the verify screen stored
+    #: nothing — the model default for this feed's own party column.
+    party_side: str = "credit"
+    #: True on the money-in feeds. Picks the sales half of an adjustment
+    #: mapping; a receipt's TDS is not the purchase side's TDS.
+    sales_side: bool = False
+    #: The frontend route segment, for the permalink in the narration.
+    route: str = ""
+    #: Whether the payload carries ``parent`` on each ledger row.
+    emit_ledger_extras: bool = True
 
 
 def _org_denied(org_id):
@@ -853,3 +867,324 @@ def process_existing_journal_analysis_data(bill, existing_data, organization, fe
     except Exception as e:
         logger.error(f"Error processing existing {kind} analysis data: {str(e)}")
         raise Exception(f"Error processing existing {kind} analysis data: {str(e)}")
+
+
+def prepare_journal_sync_data(analyzed_bill, organization, feed):
+    """Build the sync payload for Tally TCP (journal-shaped voucher).
+
+    Top-level shape — only ``voucher_type``, the empty party key and the
+    mode key differ between payment and receipt:
+        {
+          "bill_no": str, "bill_date": "DD-MM-YYYY",
+          "voucher_type": "Payment",
+          "vendor": "", "company": str,
+          "total_amount": "54500.00",
+          "notes": str,
+          "ledgers": [
+            # Every posting that hits a Tally ledger, flat list. Each
+            # entry: amount, ledger (name), parent, debit_or_credit.
+            # GST entries additionally carry "rate" for cross-check.
+            {"amount": "50000.00", "ledger": "Office Rent",
+             "parent": "Indirect Expenses", "debit_or_credit": "debit"},
+            {"amount": "4500.00", "ledger": "CGST (ITC) @ 9%", "rate": "18%",
+             "parent": "Duties & Taxes", "debit_or_credit": "debit"},
+            {"amount": "54500.00", "ledger": "HDFC Bank",
+             "parent": "Bank Accounts", "debit_or_credit": "credit"},
+          ]
+        }
+
+    Client Correction 26: the picked party ledger is identification only.
+    Its name and GST are deliberately not sent — the tag is always empty.
+
+    DR/CR is taken from what the verify screen stored, never hardcoded.
+    The Bank/Cash row uses the party row's own type, which defaults to
+    CREDIT on a payment (money leaves) and DEBIT on a receipt (money
+    arrives); lines, GST and the extras each use their own stored value.
+
+    The payload is checked for DR/CR balance before it is returned; an
+    unbalanced voucher raises ``ValueError`` rather than shipping a
+    payload Tally will reject. Zero-amount entries are dropped, and
+    ``round_off`` may be negative.
+    """
+    mode_ledger = getattr(analyzed_bill, feed.mode_attr)
+    party_side_stored = getattr(
+        analyzed_bill, f"{feed.party_attr}_debit_or_credit", None,
+    )
+    bill_date_str = (
+        analyzed_bill.bill_date.strftime('%d-%m-%Y') if analyzed_bill.bill_date else None
+    )
+    # Correction 2: the date Tally posts the voucher under. Today unless
+    # the operator chose otherwise — never the bill's own date, which is
+    # whatever the invoice was printed with and is sent separately. It
+    # freezes once Tally confirms the voucher (see bill_status.py).
+    voucher_date_str = (
+        analyzed_bill.voucher_date or timezone.localdate()
+    ).strftime('%d-%m-%Y')
+    company_name = organization.name if hasattr(organization, 'name') else str(organization.id)
+
+    # Base URL is configurable so staging/self-hosted deployments
+    # don't leak the production domain into Tally narration.
+    _base = getattr(settings, "SITE_URL", "https://billmunshi.com").rstrip("/")
+    # ``feed.route`` must match the frontend route in App.jsx, or the
+    # permalink in the Tally narration 404s.
+    bill_url = f"{_base}/tally/{feed.route}/{analyzed_bill.selected_bill.id}"
+    notes_message = f"{feed.label} voucher entered via BillMunshi {bill_url}"
+
+    Q2 = Decimal('0.01')
+
+    def _money(value):
+        if value is None or value == '':
+            return Decimal('0.00')
+        try:
+            return Decimal(str(value)).quantize(Q2)
+        except (InvalidOperation, ValueError, TypeError):
+            return Decimal('0.00')
+
+    def _fmt_money(value):
+        return f"{_money(value):.2f}"
+
+    def _dc(value):
+        """Normalise DR/CR to lowercase ``debit`` or ``credit``; default debit."""
+        v = (str(value) if value else "").strip().lower()
+        return v if v in ("debit", "credit") else "debit"
+
+    # ------------------------------------------------------------------
+    # Source lines for the voucher entries. Pulls from
+    # consolidated_products when consolidate=True, individual products
+    # otherwise.
+    # ------------------------------------------------------------------
+    use_consolidated = bool(getattr(analyzed_bill, 'consolidate', False))
+    if use_consolidated:
+        try:
+            source_lines = list(analyzed_bill.consolidated_products.all())
+            if not source_lines:
+                use_consolidated = False
+        except Exception as exc:
+            logger.error(
+                f"Error reading consolidated {feed.kind} products for bill "
+                f"{analyzed_bill.bill_no}: {exc}"
+            )
+            use_consolidated = False
+
+    if not use_consolidated:
+        source_lines = list(analyzed_bill.products.all())
+
+    logger.info(
+        "prepare_%s_sync_data: bill=%s, lines=%d, source=%s",
+        feed.kind, analyzed_bill.bill_no, len(source_lines),
+        'consolidated' if use_consolidated else 'individual',
+    )
+
+    # ------------------------------------------------------------------
+    # Ledgers — flat list with DR/CR. Order keeps the payload
+    # diff-friendly: Bank/Cash → lines → GST → TDS → other adj → round-off.
+    # Each entry is dropped if its amount is zero or its ledger is missing.
+    #
+    # NOTE: the lines are emitted INSIDE ``<ledgers>`` too — a journal
+    # voucher has no separate ``<items>`` block, so each line becomes
+    # another ``<ledger>`` entry. The ``<details>`` text is folded into
+    # the bill-level ``<notes>``.
+    # ------------------------------------------------------------------
+    ledgers_payload = []
+
+    # The Bank/Cash ledger the money moves through.
+    #
+    # DR/CR comes from ``vendor_debit_or_credit`` (the "Amount Paid" row's
+    # type on the verify screen, defaulting to CREDIT) — NOT hardcoded.
+    # An earlier revision pinned this row to "debit" and every expense
+    # line to "credit", which inverted the whole voucher AND left it
+    # unbalanced whenever GST was present: GST rows kept their own stored
+    # DR/CR ("debit"), so a ₹45,000 expense + ₹8,100 IGST voucher emitted
+    # ₹61,100 of debits against ₹45,000 of credits and Tally refused it.
+    # The screen already stores the correct, balanced sides — use them.
+    # What the Bank/Cash ledger actually moves, once TDS is taken off.
+    #
+    # This line used to post ``analyzed_bill.total``. That is the invoice
+    # figure, and it is only what the bank moves when no tax is withheld
+    # at source. Deduct 900 of TDS from a 53,100 receipt and the bank
+    # receives 52,200 — the 900 goes to the TDS ledger instead — so
+    # posting the full total put that 900 on the voucher twice and Tally
+    # refused the whole thing as unbalanced.
+    #
+    # It stayed invisible because the TDS row had been removed from these
+    # two screens, so no voucher reaching here ever carried a TDS figure.
+    # Restoring the row exposed it on the first bill that did.
+    #
+    # TDS on the same side as this line is money that never moved through
+    # the bank, so it comes off; on the opposite side it is money the bank
+    # moved on top, so it goes on. With no TDS the answer is the total,
+    # unchanged — which is every voucher posted before today.
+    #
+    # The payload's shape does not change: same tag, same position, same
+    # formatting. Only the figure is right now.
+    _tds = _money(analyzed_bill.tds)
+    _settled = _money(analyzed_bill.total)
+    if _tds:
+        _settled += (
+            -_tds if _dc(analyzed_bill.tds_debit_or_credit or feed.party_side)
+            == _dc(party_side_stored or feed.party_side)
+            else _tds
+        )
+
+    if mode_ledger and _settled > 0:
+        # Parent-group default follows the Bank/Cash category so a
+        # newly-created ledger lands in the right Tally group.
+        _pm_parent = _ledger_parent_name(mode_ledger)
+        if not _pm_parent:
+            _pm_parent = (
+                "Cash-in-Hand"
+                if classify_money_mode(mode_ledger) == "Cash"
+                else "Bank Accounts"
+            )
+        ledgers_payload.append({
+            "amount": _fmt_money(_settled),
+            "ledger": mode_ledger.name or f"Unknown {feed.label} Mode",
+            **({"parent": _pm_parent} if feed.emit_ledger_extras else {}),
+            "debit_or_credit": _dc(party_side_stored or feed.party_side),
+        })
+
+    # Voucher lines — booked against the chart-of-accounts ledger
+    # using the line's own stored DR/CR (the "Type" column on the verify
+    # screen; expenses default to DEBIT). A row with a real amount but no
+    # COA would silently disappear from the voucher and leave DR/CR out
+    # of balance in Tally, so refuse to build a partial payload — the
+    # caller must fix the missing COA before sync.
+    missing_coa = []
+    for line in source_lines:
+        amt = _money(getattr(line, 'amount', 0))
+        if amt == 0:
+            continue
+        coa = getattr(line, 'chart_of_accounts', None)
+        if not coa:
+            missing_coa.append(
+                getattr(line, 'item_details', None) or str(getattr(line, 'id', 'unknown'))
+            )
+            continue
+        ledgers_payload.append({
+            "amount": _fmt_money(amt),
+            "ledger": str(coa),
+            **({"parent": _ledger_parent_name(coa) or "Indirect Expenses"}
+               if feed.emit_ledger_extras else {}),
+            "debit_or_credit": _dc(getattr(line, 'debit_or_credit', 'debit')),
+        })
+    if missing_coa:
+        raise ValueError(
+            f"Cannot build {feed.kind} sync payload — the following line(s) "
+            "have an amount but no Chart of Accounts ledger picked, which "
+            "would leave the Tally voucher unbalanced: "
+            + ", ".join(missing_coa)
+        )
+
+    # GST lines — multi-rate support. Each stored GST-line row
+    # becomes one ``<ledger>`` entry inside ``<ledgers>``. Mixed-rate
+    # bills produce multiple entries of the same tax_type (e.g. two
+    # CGST entries at 18% and 28%) — Tally TDL iterates and posts each
+    # as its own voucher line.
+    #
+    # NOTE: replaces the old bill-level cgst/sgst/igst single fields.
+    # Backfill migration converted existing data; the legacy fields
+    # remain on the model for one release as a safety net but are no
+    # longer the source of truth.
+    for gst_line in analyzed_bill.gst_lines.all():
+        amt = _money(gst_line.amount)
+        if amt == 0 or not gst_line.ledger:
+            continue
+        ledgers_payload.append({
+            "amount": _fmt_money(amt),
+            "ledger": str(gst_line.ledger),
+            **({"parent": _ledger_parent_name(gst_line.ledger) or "Duties & Taxes"}
+               if feed.emit_ledger_extras else {}),
+            "rate": gst_line.rate or "",
+            "debit_or_credit": _dc(gst_line.debit_or_credit),
+        })
+
+    # TDS, Other Adjustment, Round Off (single bill-level entries each).
+    extras = (
+        ("tds", analyzed_bill.tds, analyzed_bill.tds_taxes,
+         analyzed_bill.tds_debit_or_credit),
+        ("other_adjustment", analyzed_bill.other_adjustment,
+         analyzed_bill.other_adjustment_taxes,
+         analyzed_bill.other_adjustment_debit_or_credit),
+        ("round_off", analyzed_bill.round_off, analyzed_bill.round_off_taxes,
+         analyzed_bill.round_off_debit_or_credit),
+    )
+    _extras_default_parent = {
+        "tds": "Current Liabilities",
+        "other_adjustment": "Indirect Expenses",
+        "round_off": "Indirect Expenses",
+    }
+    for _tax_type, amount, ledger, dc in extras:
+        amt = _money(amount)
+        # A TDS amount with no ledger used to drop out of the voucher in
+        # silence, leaving the entry short. The setup page saves the
+        # mapping; read it before giving up.
+        if amt != 0 and not ledger and _tax_type == "tds":
+            from ..models import _pick_adjustment_ledger
+            ledger = _pick_adjustment_ledger(
+                organization, "tds", sales_side=feed.sales_side,
+            )
+        if amt == 0 or not ledger:
+            continue
+        ledgers_payload.append({
+            "amount": _fmt_money(amt),
+            "ledger": str(ledger),
+            **({"parent": (
+                _ledger_parent_name(ledger)
+                or _extras_default_parent.get(_tax_type, "Indirect Expenses")
+            )} if feed.emit_ledger_extras else {}),
+            "debit_or_credit": _dc(dc),
+        })
+
+    # ------------------------------------------------------------------
+    # Balance guard. Tally rejects a voucher whose debits and credits do
+    # not match, and a silently-unbalanced payload is very hard to debug
+    # from the Tally side (the connector just reports a generic import
+    # failure). Fail loudly here instead — the caller turns this into a
+    # user-facing "fix the voucher before syncing" message, and the
+    # sync-list view skips the bill rather than shipping a bad payload.
+    # ------------------------------------------------------------------
+    _debits = sum(
+        _money(e["amount"]) for e in ledgers_payload
+        if e.get("debit_or_credit") == "debit"
+    )
+    _credits = sum(
+        _money(e["amount"]) for e in ledgers_payload
+        if e.get("debit_or_credit") == "credit"
+    )
+    if _debits != _credits:
+        raise ValueError(
+            f"Cannot build {feed.kind} sync payload — the voucher is unbalanced: "
+            f"debits ₹{_debits:.2f} vs credits ₹{_credits:.2f} "
+            f"(difference ₹{abs(_debits - _credits):.2f}). "
+            "Check the Dr/Cr type on the expense, GST and Amount Paid rows."
+        )
+
+    bill_data = {
+        # ``id`` is the BillMunshi bill UUID. The Tally TCP / TDL connector
+        # echoes it back via the ``tally_status`` callback API so the
+        # backend can flag the right bill as posted (``tally_synced=True``)
+        # without having to match on bill_no + vendor + date heuristics.
+        "id": str(analyzed_bill.selected_bill.id),
+        "bill_no": analyzed_bill.bill_no or "",
+        "bill_date": bill_date_str,
+        "voucher_date": voucher_date_str,
+        "voucher_type": feed.label,
+        # Client Correction 26: never leak the picked vendor's name/GST
+        # into the sync XML — the tag is always emitted empty.
+        feed.party_attr: "",
+        # Top-level mode — the CATEGORY of the money movement, in
+        # plain terms: "Bank" or "Cash". Derived from the picked
+        # ledger's parent group (e.g. "Bank Accounts" -> "Bank",
+        # "Cash-in-Hand" -> "Cash"). The specific ledger name (HDFC
+        # Bank, ICICI Bank, Petty Cash …) stays inside ``ledgers`` on
+        # the DEBIT row so Tally still knows which account to post to.
+        feed.mode_attr: classify_money_mode(mode_ledger),
+        "company": company_name,
+        "total_amount": _fmt_money(analyzed_bill.total),
+        "notes": notes_message,
+        "ledgers": ledgers_payload,
+        # NOTE: No ``items`` key — the lines are folded into ``ledgers``
+        # above. A Tally journal voucher has one collection to iterate.
+    }
+
+    return {"data": bill_data}
