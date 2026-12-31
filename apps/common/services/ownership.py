@@ -202,8 +202,14 @@ def _mismatch_message(check_field, bill_type, party_name, party_gst) -> str:
     )
 
 
-def _wrong_feed_note(json_data, organization, check_field, bill_type) -> str:
-    """"...so this looks like a purchase bill", when it does.
+def _wrong_feed_note(
+    json_data, organization, check_field, bill_type, party_name
+) -> str:
+    """The whole message, when the bill is simply in the wrong feed.
+
+    Replaces the generic mismatch line rather than being added to it: once
+    we can say "this is a purchase bill", "doesn't agree with the
+    organization name or GST no." is noise in front of it.
 
     A bill that fails its own side but names the organisation on the
     *other* one is not a stranger's document — it is this organisation's
@@ -228,9 +234,10 @@ def _wrong_feed_note(json_data, organization, check_field, bill_type) -> str:
         return ""
     if not matched:
         return ""
+    who = party_name or "another party"
     if other == "to":
-        return " — your organization is the buyer, so this looks like a purchase bill."
-    return " — your organization is the seller, so this looks like a sales bill."
+        return f"Issued by {who} to your organization — this is a purchase bill, not a sale."
+    return f"Issued by your organization to {who} — this is a sales bill, not a purchase."
 
 
 # ---------------------------------------------------------------------------
@@ -403,9 +410,10 @@ def validate_bill_ownership(
                 check_field, bill_type, party_name, party_gst,
             )
             if _explain_other:
-                reason += _wrong_feed_note(
+                reason = _wrong_feed_note(
                     json_data, organization, check_field, bill_type,
-                )
+                    party_name,
+                ) or reason
 
         return {
             "is_valid": is_valid,
