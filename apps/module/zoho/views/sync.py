@@ -80,14 +80,24 @@ def _upsert_master(model, organization, lookup, defaults):
     return True
 
 
-def _sync_detail(what, created, updated, truncated=False):
+def _sync_detail(what, created, updated, truncated=False, seen=None):
     """One line an operator can read without opening the logs.
 
     A re-sync of an unchanged list used to report "synced 0",
     which reads as a failure. Separating created from updated says
     the list was read and nothing had changed.
+
+    *seen* is how many rows Zoho actually returned, for the callers
+    that count only the rows they changed. Without it, a tax list that
+    came back in full but needed no edits reported "synced 0 taxes",
+    which reads as the sync having found nothing at all.
     """
     if not created and not updated:
+        if seen:
+            return (
+                f"Read {seen} {what} from Zoho. None had changed, so "
+                f"nothing needed updating."
+            )
         return (
             f"Zoho returned no {what}. If you expect some, check they "
             f"exist in this Zoho Books organisation."
@@ -404,11 +414,15 @@ def vendor_credits_sync_view(request, org_id):
             else:
                 updated_count += 1
 
-        message = f"Vendor credits synced: {created_count} added, {updated_count} updated"
-        if truncated:
-            message += " (more pages remain — run the sync again)"
-        return Response({"detail": message,
-                         "created": created_count, "updated": updated_count})
+        return Response({
+            # Was "Vendor credits synced: 0 added, 0 updated", which is
+            # what an empty Zoho organisation looks like and reads as a
+            # failure. The shared wording says which it was.
+            "detail": _sync_detail(
+                "vendor credits", created_count, updated_count, truncated,
+            ),
+            "created": created_count, "updated": updated_count,
+        })
     except ZohoApiError as exc:
         return Response({"detail": str(exc)}, status=status.HTTP_502_BAD_GATEWAY)
 
@@ -687,9 +701,8 @@ def taxes_sync_view(request, org_id):
             ZohoTaxes.objects.bulk_update(updated, ["percentage", "taxName"])
 
         return Response({
-            "detail": (
-                f"Successfully synced {len(new_taxes)} taxes"
-                + (f", refreshed {len(updated)}" if updated else "")
+            "detail": _sync_detail(
+                "taxes", len(new_taxes), len(updated), seen=len(zoho_taxes),
             ),
             "synced_count": len(new_taxes),
             "updated_count": len(updated),
