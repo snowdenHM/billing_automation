@@ -79,6 +79,22 @@ class JournalFeed:
     #: Fuzzy duplicate check against this feed's own bills.
     check_duplicate: Callable = None
 
+    #: The analysed bill's line and consolidated-line models.
+    product_model: Any = None
+    consolidated_model: Any = None
+    #: The FK name the line models point back with: ``payment_bill``.
+    fk_name: str = ""
+    #: ``payment_coa`` / ``receipt_coa`` — the rate table's slot for a
+    #: line ledger on this feed.
+    coa_ledger_type: str = ""
+    #: ``input`` on a payment, ``output`` on a receipt. Picks which half
+    #: of the GST rate table a tax ledger comes from.
+    gst_direction: str = "input"
+    #: The side a fresh line posts on. A payment pays out (Debit); a
+    #: receipt takes in (Credit). Client correction: every GST row on a
+    #: receipt is Credit by default.
+    line_side: str = "debit"
+
 
 def _org_denied(org_id):
     return Response(
@@ -594,3 +610,246 @@ def journal_bill_analyze(request, org_id, feed):
             {**failed, 'details': str(e)},
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
+
+
+def extract_journal_bill_number(data):
+    """Return the invoice number, tolerating both key spellings."""
+    if not isinstance(data, dict):
+        return ""
+    for key in ("invoiceNumber", "billNumber"):
+        value = data.get(key)
+        if value:
+            return str(value).strip()
+    return ""
+
+
+def extract_journal_line_items(data, alt_key=None):
+    """Return the AI line items, whichever key the payload carries."""
+    if not isinstance(data, dict):
+        return []
+    for key in ("expenses", alt_key, "items"):
+        if not key:
+            continue
+        value = data.get(key)
+        if isinstance(value, list) and value:
+            return value
+    return []
+
+
+def find_journal_tax_ledger(organization, igst_val, cgst_val, sgst_val, feed,
+                            ledger_type='bill', rate=None):
+    """A tax ledger off the rate table, on this feed's side of it."""
+    from .helpers import find_tally_tax_ledger
+    return find_tally_tax_ledger(organization, igst_val, cgst_val, sgst_val,
+                                 ledger_type=ledger_type, rate=rate,
+                                 direction=feed.gst_direction)
+
+
+def process_existing_journal_analysis_data(bill, existing_data, organization, feed):
+    """Rebuild an analysed voucher from a stored payload, no AI call."""
+    from django.db import transaction
+
+    from apps.common.converters import to_decimal as _to_decimal
+    from apps.common.services.party_defaults import (
+        recall_party_default, resolve_line_defaults,
+    )
+    from apps.common.utils import parse_bill_date
+    from ..models import set_printed_round_off
+
+    kind = feed.kind
+    analysed_model = feed.analysed_model
+    product_model = feed.product_model
+    side = (
+        product_model.DebitCredit.CREDIT if feed.line_side == "credit"
+        else product_model.DebitCredit.DEBIT
+    )
+
+    try:
+        logger.info(f"Processing existing analyzed data for {kind} bill {bill.id}")
+
+        try:
+            analyzed_bill = analysed_model.objects.get(selected_bill=bill)
+            logger.info(f"Found existing analyzed {kind} bill {analyzed_bill.id}")
+            return analyzed_bill
+        except analysed_model.DoesNotExist:
+            pass
+
+        bill_number = extract_journal_bill_number(existing_data)
+        date_issued = str(existing_data.get('dateIssued', ''))
+        due_date_issued = str(existing_data.get('dueDate', ''))
+
+        bill_date = parse_bill_date(date_issued)
+        # Due date was never carried over on this path, so re-analysing an
+        # existing payload silently dropped it. The fresh-analysis path has
+        # always set it.
+        due_date = parse_bill_date(due_date_issued) if due_date_issued else None
+
+        # The party slot stays blank so the operator picks it. The
+        # Bank/Cash ledger is a separate field (Correction 26).
+        party = None
+
+        igst_val = _to_decimal(existing_data.get('igst', 0))
+        cgst_val = _to_decimal(existing_data.get('cgst', 0))
+        sgst_val = _to_decimal(existing_data.get('sgst', 0))
+        tds_val = _to_decimal(existing_data.get('tds', 0))
+        total_val = _to_decimal(existing_data.get('total', 0))
+
+        if igst_val > 0:
+            gst_type = analysed_model.GSTType.IGST
+        elif cgst_val > 0 or sgst_val > 0:
+            gst_type = analysed_model.GSTType.CGST_SGST
+        else:
+            gst_type = analysed_model.GSTType.UNKNOWN
+
+        igst_tax_ledger = cgst_tax_ledger = sgst_tax_ledger = None
+        if igst_val > 0:
+            igst_tax_ledger = find_journal_tax_ledger(
+                organization, float(igst_val), 0, 0, feed, ledger_type='bill')
+        if cgst_val > 0:
+            cgst_tax_ledger = find_journal_tax_ledger(
+                organization, 0, float(cgst_val), 0, feed, ledger_type='bill')
+        if sgst_val > 0:
+            sgst_tax_ledger = find_journal_tax_ledger(
+                organization, 0, 0, float(sgst_val), feed, ledger_type='bill')
+
+        coa_ledger = find_journal_tax_ledger(
+            organization, 0, 0, 0, feed, ledger_type=feed.coa_ledger_type)
+        logger.info(
+            "Existing %s analysis: tax ledgers IGST=%s CGST=%s SGST=%s, line ledger=%s",
+            kind, igst_tax_ledger, cgst_tax_ledger, sgst_tax_ledger, coa_ledger,
+        )
+
+        with transaction.atomic():
+            analyzed_bill = analysed_model(
+                selected_bill=bill,
+                bill_no=bill_number,
+                bill_date=bill_date,
+                due_date=due_date,
+                igst=igst_val,
+                cgst=cgst_val,
+                sgst=sgst_val,
+                tds=tds_val,
+                total=total_val,
+                igst_taxes=igst_tax_ledger,
+                cgst_taxes=cgst_tax_ledger,
+                sgst_taxes=sgst_tax_ledger,
+                note=f"AI Analyzed {feed.label} Bill (Existing Data)",
+                organization=organization,
+                gst_type=gst_type,
+                **{feed.party_attr: party},
+            )
+            # Save without calling clean() to skip validation.
+            analyzed_bill.save(skip_validation=True)
+
+            # Same recall as the fresh path, same precedence — otherwise
+            # a re-analysis of the same document lands on a different
+            # ledger from the first analysis.
+            _coa, _ = resolve_line_defaults(
+                mapped=None,
+                party_default=recall_party_default(
+                    organization=organization, party=party,
+                ),
+                rate_based_ledger=coa_ledger,
+            )
+
+            rows = extract_journal_line_items(existing_data, alt_key=f"{kind}s")
+            if not rows:
+                logger.warning(
+                    "%s bill %s: stored analysed_data carries no line items (keys: %s)",
+                    feed.label, bill.id,
+                    sorted(existing_data.keys()) if isinstance(existing_data, dict)
+                    else type(existing_data),
+                )
+
+            created_products = [
+                product_model(
+                    item_details=str(row.get('description', '')),
+                    chart_of_accounts=_coa,
+                    amount=_to_decimal(row.get('amount', 0)),
+                    debit_or_credit=side,
+                    organization=organization,
+                    **{feed.fk_name: analyzed_bill},
+                )
+                for row in (rows if isinstance(rows, list) else [])
+                if isinstance(row, dict)
+            ]
+
+            if created_products:
+                product_model.objects.bulk_create(created_products)
+                logger.info(
+                    "Created %s %s products for bill %s",
+                    len(created_products), kind, analyzed_bill.id,
+                )
+
+                # The consolidated row is built so the layout toggle has
+                # something to show. The voucher does NOT open in
+                # consolidated mode: analysis used to flip the flag on for
+                # any bill with two or more lines, so the operator's first
+                # sight of the voucher was an aggregate and the lines the
+                # bill actually carries were a click away.
+                if len(created_products) > 1:
+                    try:
+                        total_amount = sum(p.amount for p in created_products)
+                        items_count = len(created_products)
+                        item_details = [
+                            f'• {p.item_details} (Amount: ₹{p.amount})'
+                            for p in created_products
+                        ]
+                        consolidated_details = (
+                            f'Consolidated {items_count} {kind} entries:\n'
+                            + '\n'.join(item_details)
+                        )
+                        feed.consolidated_model.objects.create(
+                            organization=organization,
+                            item_details=consolidated_details,
+                            chart_of_accounts=coa_ledger,
+                            amount=total_amount,
+                            debit_or_credit=(
+                                feed.consolidated_model.DebitCredit.CREDIT
+                                if feed.line_side == "credit"
+                                else feed.consolidated_model.DebitCredit.DEBIT
+                            ),
+                            original_entries_count=items_count,
+                            consolidation_notes=(
+                                'Auto-created during existing data processing '
+                                f'for {items_count} {kind} entries'
+                            ),
+                            **{feed.fk_name: analyzed_bill},
+                        )
+                    except Exception as e:
+                        logger.error(
+                            "Error creating consolidated %s product for bill %s: %s",
+                            kind, analyzed_bill.id, e,
+                        )
+
+            bill.status = feed.bill_model.BillStatus.ANALYSED
+            bill.process = True
+            bill.processing_error = ""
+            bill.save(update_fields=['status', 'process', 'processing_error'])
+
+            # Fill the round off right after analysis, the way the vendor
+            # and sales vouchers already do. These three only ever computed
+            # it on Verify, and Verify would not pass until the voucher
+            # balanced — so the operator was asked to fix a difference using
+            # a field that stayed blank until they had already fixed it.
+            #
+            # Fills a gap under ₹1, or the round off the invoice prints; any
+            # other mismatch still surfaces.
+            set_printed_round_off(
+                analyzed_bill, _to_decimal(existing_data.get('round_off', 0)),
+                analysed_model.DebitCredit.CREDIT if feed.line_side == "credit"
+                else analysed_model.DebitCredit.DEBIT,
+            )
+            try:
+                analyzed_bill.compute_round_off(keep_printed=True)
+            except Exception as round_off_err:
+                logger.warning(
+                    "Auto round-off failed for %s bill %s: %s",
+                    kind, analyzed_bill.id, round_off_err,
+                )
+
+            return analyzed_bill
+
+    except Exception as e:
+        logger.error(f"Error processing existing {kind} analysis data: {str(e)}")
+        raise Exception(f"Error processing existing {kind} analysis data: {str(e)}")

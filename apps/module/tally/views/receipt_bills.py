@@ -79,6 +79,10 @@ from apps.common.services.bill_analysis import analyze_bill_file, get_receipt_bi
 from apps.organizations.models import Organization
 from .journal_common import (
     JournalFeed,
+    extract_journal_bill_number,
+    extract_journal_line_items,
+    find_journal_tax_ledger,
+    process_existing_journal_analysis_data,
     classify_money_mode,
     extract_journal_lines_from_properties,
     journal_bill_analyze,
@@ -173,25 +177,13 @@ def check_duplicate_tally_receipt_bill(bill, organization):
 # ---------------------------------------------------------------------------
 
 def extract_receipt_line_items(data):
-    """Return the AI line items, whichever key the payload carries."""
-    if not isinstance(data, dict):
-        return []
-    for key in ("expenses", "receipts", "items"):
-        value = data.get(key)
-        if isinstance(value, list) and value:
-            return value
-    return []
+    """The AI line items, whichever key the payload carries."""
+    return extract_journal_line_items(data, alt_key="receipts")
 
 
 def extract_receipt_bill_number(data):
-    """Return the invoice number, tolerating both key spellings."""
-    if not isinstance(data, dict):
-        return ""
-    for key in ("invoiceNumber", "billNumber"):
-        value = data.get(key)
-        if value:
-            return str(value).strip()
-    return ""
+    """The invoice number, either key spelling."""
+    return extract_journal_bill_number(data)
 
 
 def analyze_receipt_bill_with_ai(bill, organization):
@@ -606,12 +598,9 @@ def extract_receipts_from_properties(json_data):
 
 def find_appropriate_receipt_tax_ledger(organization, igst_val, cgst_val, sgst_val,
                                         ledger_type='bill', rate=None):
-    """Delegates to shared find_tally_tax_ledger in helpers."""
-    from .helpers import find_tally_tax_ledger
-    # A receipt voucher carries output GST.
-    return find_tally_tax_ledger(organization, igst_val, cgst_val, sgst_val,
-                                 ledger_type=ledger_type, rate=rate,
-                                 direction="output")
+    """A tax ledger off the rate table, the output-GST side of it."""
+    return find_journal_tax_ledger(organization, igst_val, cgst_val, sgst_val,
+                                  RECEIPT_FEED, ledger_type=ledger_type, rate=rate)
 
 
 def find_receipt_customer_ledger(company_name, organization, customer_gst=None):
@@ -725,211 +714,10 @@ def receipt_bill_analyze(request, org_id):
 
 
 def process_existing_receipt_analysis_data(bill, existing_data, organization):
-    """Process existing analyzed data without calling OpenAI again"""
-    try:
-        logger.info(f"Processing existing analyzed data for receipt bill {bill.id}")
-
-        # Check if analyzed bill already exists
-        try:
-            analyzed_bill = TallyReceiptAnalyzedBill.objects.get(selected_bill=bill)
-            logger.info(f"Found existing analyzed receipt bill {analyzed_bill.id}")
-            return analyzed_bill
-        except TallyReceiptAnalyzedBill.DoesNotExist:
-            pass
-
-        # Extract required fields with safe access
-        bill_number = extract_receipt_bill_number(existing_data)
-        date_issued = str(existing_data.get('dateIssued', ''))
-        due_date_issued = str(existing_data.get('dueDate', ''))
-
-        # Handle 'from' field safely
-        from_data = existing_data.get('from', {})
-        if isinstance(from_data, dict):
-            company_name = str(from_data.get('name', '')).strip().lower()
-        else:
-            company_name = str(from_data).strip().lower()
-
-        # Parse date with multiple format support
-        bill_date = parse_receipt_bill_date(date_issued)
-        # Due date was never carried over on this path, so re-analysing an
-        # existing payload silently dropped it. The fresh-analysis path has
-        # always set it.
-        due_date = parse_receipt_bill_date(due_date_issued) if due_date_issued else None
-
-        # Receipt vouchers: Payable/Paid ledger stays blank so the user
-        # picks a Bank/Cash ledger. See notes in ``process_receipt_analysis_data``.
-        customer = None
-
-        # Determine GST type with safe conversion and proper decimal rounding
-        igst_val = _to_decimal(existing_data.get('igst', 0))
-        cgst_val = _to_decimal(existing_data.get('cgst', 0))
-        sgst_val = _to_decimal(existing_data.get('sgst', 0))
-        tds_val = _to_decimal(existing_data.get('tds', 0))
-        total_val = _to_decimal(existing_data.get('total', 0))
-
-        if igst_val > 0:
-            gst_type = TallyReceiptAnalyzedBill.GSTType.IGST
-        elif cgst_val > 0 or sgst_val > 0:
-            gst_type = TallyReceiptAnalyzedBill.GSTType.CGST_SGST
-        else:
-            gst_type = TallyReceiptAnalyzedBill.GSTType.UNKNOWN
-
-        # 🏛️ FIND APPROPRIATE TAX LEDGERS FOR BILL-LEVEL GST VALUES
-        logger.info(f"[EXISTING EXPENSE] Finding bill-level tax ledgers - IGST: {igst_val}, CGST: {cgst_val}, SGST: {sgst_val}")
-        
-        igst_tax_ledger = None
-        cgst_tax_ledger = None
-        sgst_tax_ledger = None
-        
-        if igst_val > 0:
-            igst_tax_ledger = find_appropriate_receipt_tax_ledger(organization, float(igst_val), 0, 0, ledger_type='bill')
-        
-        if cgst_val > 0:
-            cgst_tax_ledger = find_appropriate_receipt_tax_ledger(organization, 0, float(cgst_val), 0, ledger_type='bill')
-        
-        if sgst_val > 0:
-            sgst_tax_ledger = find_appropriate_receipt_tax_ledger(organization, 0, 0, float(sgst_val), ledger_type='bill')
-
-        logger.info(f"[EXISTING EXPENSE] Tax ledgers found - IGST: {igst_tax_ledger}, CGST: {cgst_tax_ledger}, SGST: {sgst_tax_ledger}")
-
-        # 🏛️ FIND EXPENSE COA LEDGER FOR LINE ITEMS
-        receipt_coa_ledger = find_appropriate_receipt_tax_ledger(organization, 0, 0, 0, ledger_type='receipt_coa')
-        logger.info(f"[EXISTING EXPENSE] Receipt COA ledger: {receipt_coa_ledger}")
-
-        # Create analyzed bill without Django validation
-        with transaction.atomic():
-            analyzed_bill = TallyReceiptAnalyzedBill(
-                selected_bill=bill,
-                customer=customer,
-                bill_no=bill_number,
-                bill_date=bill_date,
-                due_date=due_date,
-                igst=igst_val,
-                cgst=cgst_val,
-                sgst=sgst_val,
-                tds=tds_val,
-                total=total_val,
-                igst_taxes=igst_tax_ledger,
-                cgst_taxes=cgst_tax_ledger,
-                sgst_taxes=sgst_tax_ledger,
-                note="AI Analyzed Receipt Bill (Existing Data)",
-                organization=organization,
-                gst_type=gst_type
-            )
-
-            # Save without calling clean() to skip validation
-            analyzed_bill.save(skip_validation=True)
-
-            # Same recall as the fresh path, same precedence — otherwise
-            # a re-analysis of the same document lands on a different
-            # ledger from the first analysis.
-            _party_default = recall_party_default(
-                organization=organization, party=customer,
-            )
-            _coa, _ = resolve_line_defaults(
-                mapped=None,
-                party_default=_party_default,
-                rate_based_ledger=receipt_coa_ledger,
-            )
-
-            # Create analyzed products (receipt items) with auto-assigned COA ledger
-            created_products = []
-            receipts = extract_receipt_line_items(existing_data)
-            if not receipts:
-                logger.warning(
-                    "Receipt bill %s: stored analysed_data carries no line items (keys: %s)",
-                    bill.id, sorted(existing_data.keys()) if isinstance(existing_data, dict) else type(existing_data),
-                )
-
-            if isinstance(receipts, list):
-                for receipt in receipts:
-                    if isinstance(receipt, dict):
-                        amount = _to_decimal(receipt.get('amount', 0))
-
-                        product = TallyReceiptAnalyzedProduct(
-                            receipt_bill=analyzed_bill,
-                            item_details=str(receipt.get('description', '')),
-                            chart_of_accounts=_coa,
-                            amount=amount,
-                            debit_or_credit=TallyReceiptAnalyzedProduct.DebitCredit.CREDIT,
-                            organization=organization
-                        )
-                        created_products.append(product)
-
-            # Bulk create products
-            if created_products:
-                TallyReceiptAnalyzedProduct.objects.bulk_create(created_products)
-                logger.info(f"Successfully created {len(created_products)} receipt products for bill {analyzed_bill.id}")
-
-                # ✅ CREATE CONSOLIDATED PRODUCTS FOR LAYOUT SWITCHING SUPPORT
-                if len(created_products) > 1:
-                    try:
-                        total_amount = sum(p.amount for p in created_products)
-                        items_count = len(created_products)
-
-                        item_details = []
-                        for product in created_products:
-                            item_details.append(f'• {product.item_details} (Amount: ₹{product.amount})')
-
-                        consolidated_details = f'Consolidated {items_count} receipt entries:\n' + '\n'.join(item_details)
-
-                        consolidated_product = TallyReceiptConsolidatedProduct.objects.create(
-                            receipt_bill=analyzed_bill,
-                            organization=organization,
-                            item_details=consolidated_details,
-                            chart_of_accounts=receipt_coa_ledger,
-                            amount=total_amount,
-                            debit_or_credit=TallyReceiptConsolidatedProduct.DebitCredit.CREDIT,
-                            original_entries_count=items_count,
-                            consolidation_notes=f'Auto-created during existing data processing for {items_count} receipt entries'
-                        )
-
-                        logger.info(f"✅ Created consolidated receipt product for bill {analyzed_bill.id} with {items_count} entries (₹{total_amount})")
-
-                        # The consolidated row is built, but the voucher does NOT
-                        # open in consolidated mode. Analysis used to flip the flag
-                        # on for any bill with two or more lines, so the operator's
-                        # first sight of the voucher was an aggregate and the lines
-                        # the bill actually carries were a click away. Off by
-                        # default on every voucher now; the toggle still turns it
-                        # on, and the row above is what it turns on.
-                    except Exception as e:
-                        logger.error(f"❌ Error creating consolidated receipt product for bill {analyzed_bill.id}: {str(e)}")
-                else:
-                    logger.info(f"ℹ️ Bill has only {len(created_products)} item - no consolidation needed")
-
-            # Update bill status
-            bill.status = TallyReceiptBill.BillStatus.ANALYSED
-            bill.process = True
-            bill.processing_error = ""
-            bill.save(update_fields=['status', 'process', 'processing_error'])
-
-            logger.info(f"Successfully processed existing receipt analysis data for bill {bill.id}")
-            # Fill the round off right after analysis, the way the vendor
-            # and sales vouchers already do. These three only ever computed
-            # it on Verify, and Verify would not pass until the voucher
-            # balanced — so the operator was asked to fix a difference using
-            # a field that stayed blank until they had already fixed it.
-            #
-            # Fills a gap under ₹1, or the round off the invoice prints; any
-            # other mismatch still surfaces.
-            set_printed_round_off(
-                analyzed_bill, _to_decimal(existing_data.get('round_off', 0)),
-                TallyReceiptAnalyzedBill.DebitCredit.CREDIT,
-            )
-            try:
-                analyzed_bill.compute_round_off(keep_printed=True)
-            except Exception as round_off_err:
-                logger.warning(
-                    "Auto round-off failed for receipt bill %s: %s",
-                    analyzed_bill.id, round_off_err,
-                )
-
-            return analyzed_bill
-
-    except Exception as e:
-        logger.error(f"Error processing existing receipt analysis data: {str(e)}")
-        raise Exception(f"Error processing existing receipt analysis data: {str(e)}")
+    """Rebuild from a stored payload — see ``journal_common``."""
+    return process_existing_journal_analysis_data(
+        bill, existing_data, organization, RECEIPT_FEED,
+    )
 
 
 # ============================================================================
@@ -2194,4 +1982,10 @@ RECEIPT_FEED = JournalFeed(
     process_existing=process_existing_receipt_analysis_data,
     analyze_with_ai=analyze_receipt_bill_with_ai,
     check_duplicate=check_duplicate_tally_receipt_bill,
+    product_model=TallyReceiptAnalyzedProduct,
+    consolidated_model=TallyReceiptConsolidatedProduct,
+    fk_name="receipt_bill",
+    coa_ledger_type="receipt_coa",
+    gst_direction="output",
+    line_side="credit",
 )
