@@ -699,6 +699,7 @@ def process_existing_journal_analysis_data(bill, existing_data, organization, fe
     from django.db import transaction
 
     from apps.common.converters import to_decimal as _to_decimal
+    from apps.common.services.ownership import validate_bill_ownership_simple
     from apps.common.services.party_defaults import (
         recall_party_default, resolve_line_defaults,
     )
@@ -715,6 +716,17 @@ def process_existing_journal_analysis_data(bill, existing_data, organization, fe
 
     try:
         logger.info(f"Processing existing analyzed data for {kind} bill {bill.id}")
+
+        # Same as the two invoice feeds do on this path: a voucher rebuilt
+        # from a stored payload has its ownership re-read, so the record
+        # does not keep a verdict from a payload that has since changed.
+        ownership_valid, ownership_message = validate_bill_ownership_simple(
+            existing_data, organization, check_field=feed.ownership_field,
+            allow_empty=True, bill_type=f'{kind} bill',
+        )
+        bill.bill_belong_your_org = ownership_valid
+        bill.description = ownership_message or ''
+        bill.save(update_fields=['bill_belong_your_org', 'description'])
 
         try:
             analyzed_bill = analysed_model.objects.get(selected_bill=bill)
@@ -1265,12 +1277,20 @@ def process_journal_analysis_data(bill, json_data, organization, feed):
                 "%s bill %s ownership validation failed: %s",
                 feed.label, bill.id, ownership_message,
             )
-        if hasattr(bill.__class__, 'ownership_validation_status'):
-            bill.ownership_validation_status = (
-                'passed' if ownership_valid else 'failed'
-            )
-        if hasattr(bill.__class__, 'ownership_validation_message'):
-            bill.ownership_validation_message = ownership_message
+        # ``bill_belong_your_org`` is the column the serializer returns
+        # and the frontend reads: a false value draws the red "External"
+        # badge on the list and puts a blocking warning on the record
+        # that the operator has to acknowledge.
+        #
+        # This used to assign ``ownership_validation_status`` and
+        # ``ownership_validation_message`` behind a hasattr guard. No bill
+        # model in the project has ever had those columns, so the verdict
+        # was computed on every analysis and dropped, the flag kept its
+        # ``False`` default, and every Journal Entry, payment voucher and
+        # receipt came up marked as another company's document. The two
+        # invoice feeds have always written the real column.
+        bill.bill_belong_your_org = ownership_valid
+        bill.description = ownership_message or ''
 
         logger.info("Processing %s analysis data for bill %s", kind, bill.id)
 
@@ -1544,12 +1564,10 @@ def process_journal_analysis_data(bill, json_data, organization, feed):
             bill.status = feed.bill_model.BillStatus.ANALYSED
             bill.process = True
             bill.processing_error = ""
-            fields_to_update = ['status', 'process', 'processing_error']
-            if hasattr(bill, 'ownership_validation_status'):
-                fields_to_update.append('ownership_validation_status')
-            if hasattr(bill, 'ownership_validation_message'):
-                fields_to_update.append('ownership_validation_message')
-            bill.save(update_fields=fields_to_update)
+            bill.save(update_fields=[
+                'status', 'process', 'processing_error',
+                'bill_belong_your_org', 'description',
+            ])
 
             duplicate_result = feed.check_duplicate(bill, organization)
             if duplicate_result:
@@ -1597,22 +1615,11 @@ def process_journal_analysis_data(bill, json_data, organization, feed):
         #
         # Failure is recorded by processing_error / the failed processing
         # stage, which the task layer sets.
-        fields_to_update = []
-        if hasattr(bill, 'ownership_validation_status'):
-            bill.ownership_validation_status = 'error'
-            fields_to_update.append('ownership_validation_status')
-        if hasattr(bill, 'ownership_validation_message'):
-            bill.ownership_validation_message = f"Processing failed: {str(e)}"
-            fields_to_update.append('ownership_validation_message')
-        if fields_to_update:
-            try:
-                bill.save(update_fields=fields_to_update)
-            except Exception as save_error:
-                # Recording the failure must not replace it.
-                logger.error(
-                    "Could not record the failure on bill %s: %s: %s",
-                    bill.id, type(save_error).__name__, save_error,
-                )
+        # Nothing is written here. The block that used to stand in this
+        # place set ``ownership_validation_status = 'error'`` on a column
+        # no bill model has, so it saved nothing; the failure itself is
+        # recorded by ``processing_error`` and the failed processing
+        # stage, as the note above says.
         raise Exception(
             f"Error processing {kind} analysis data: "
             f"{type(e).__name__}: {e}"
