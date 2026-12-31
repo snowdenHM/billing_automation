@@ -12,8 +12,13 @@ operator had mapped under Additional Adjustments — saved by the setup
 page, displayed by the setup page — was read by nothing.
 
 Same shape as the GST rate→ledger table that was written by the UI and
-never read. The group scan stays as the fallback for an organisation
-that mapped a group and no ledger.
+never read.
+
+The group scan behind it asks for the ledger's name as well now. The
+group alone said nothing: a stock config is seeded with "Indirect
+Expenses" in that slot, so every organisation looked like it had mapped
+a group without opening the setup page, and the scan handed back
+whatever sat first there — Office Rent again, by another route.
 """
 
 from decimal import Decimal
@@ -99,12 +104,29 @@ class RoundOffLedgerMappingTests(TestCase):
             self.round_off_sales,
         )
 
-    def test_the_sales_side_falls_back_to_the_purchase_mapping(self):
-        """One mapping configured is better than the alphabetical guess."""
-        self._map(round_off_ledger=self.round_off)
+    def test_the_sales_side_does_not_read_the_purchase_mapping(self):
+        """The purchase slot is a mapping made for the other side.
+
+        This test used to assert the opposite, on the reasoning that one
+        mapping configured beat the alphabetical guess. The guess is
+        gone - the scan asks for the ledger's name now - so the reasoning
+        went with it, and the setup page's two columns are what is left:
+        a ledger the operator put in the Purchase column is their answer
+        for purchases.
+
+        Mapped here to a ledger that is not a round-off ledger at all, so
+        that borrowing it would be visible. The sales lookup has to find
+        the round-off ledger by name instead.
+        """
+        self._map(round_off_ledger=self.office_rent)
+        self.assertEqual(
+            _pick_round_off_ledger(self.org), self.office_rent,
+            "a purchase voucher must still take the purchase mapping",
+        )
         self.assertEqual(
             _pick_round_off_ledger(self.org, slot="round_off_ledger_sales"),
             self.round_off,
+            "a sales voucher took the ledger mapped in the Purchase column",
         )
 
     def test_the_paisa_an_equal_split_leaves_over_is_rounded_off(self):
@@ -136,8 +158,14 @@ class RoundOffLedgerMappingTests(TestCase):
         )
 
     # -- what must keep working ----------------------------------------
-    def test_the_group_scan_still_runs_with_no_mapping(self):
-        self.assertEqual(_pick_round_off_ledger(self.org), self.office_rent)
+    def test_the_group_scan_finds_the_round_off_ledger_not_the_first_one(self):
+        """With no explicit mapping, the group scan is all that is left.
+
+        It used to return Office Rent, the first name under the group.
+        It now asks for a ledger whose name is about rounding, so the
+        unconfigured organisation gets the right one or nothing.
+        """
+        self.assertEqual(_pick_round_off_ledger(self.org), self.round_off)
 
     def test_no_organization_is_still_none(self):
         self.assertIsNone(_pick_round_off_ledger(None))

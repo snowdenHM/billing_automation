@@ -56,36 +56,49 @@ def _pick_round_off_ledger(organization, slot="round_off_ledger"):
     """Return a Ledger to use as the Round Off ledger for the given org.
 
     Strategy:
-      0. The ledger the operator mapped under Additional Adjustments —
-         `TallyConfig.round_off_ledger` (or `..._sales` on a sales-side
-         voucher). This is the saved mapping and it wins.
-      1. Use any ledger whose parent is in `TallyConfig.round_off_parents`.
-      2. If TallyConfig has none configured, fall back to a ledger whose name
-         contains 'round' (case-insensitive) under any Indirect Expenses parent.
+      0. The ledger the operator mapped under Additional Adjustments for
+         this side of the books — `TallyConfig.round_off_ledger`, or
+         `..._sales` on a sales-side voucher. This is the saved mapping
+         and it wins. The other side's slot is never borrowed: the setup
+         page offers a Purchase column and a Sales column precisely
+         because one ledger cannot be right for both, so an operator who
+         filled only the Purchase column used to watch that ledger land
+         on every sales voucher and receipt.
+      1. A ledger named for rounding under one of
+         `TallyConfig.round_off_parents`.
+      2. A ledger named for rounding anywhere in the organisation.
       3. Otherwise return None — the caller leaves round_off_taxes blank.
+
+    Steps 1 and 2 ask for the name because the group alone says nothing:
+    a stock config is seeded with "Indirect Expenses" in that slot, so
+    every organisation looks like it mapped a group without touching the
+    setup page, and the scan used to return whatever sat first there
+    alphabetically — "Office Rent" on one real chart. That is the reason
+    `_pick_adjustment_ledger` has no group scan at all.
 
     Step 0 is the fix for "mapping already saved for round off but system
     didn't pick that": only the parent GROUP was ever read, and the first
     ledger under it in alphabetical order was taken — on a setup whose
     Indirect Expenses begin with "Office Rent", every bill was stamped
     with Office Rent while the mapping said Round Off and was read by
-    nothing. The group scan stays as the fallback for an org that mapped
-    a group but no ledger.
+    nothing.
     """
     if organization is None:
         return None
     try:
         config = TallyConfig.objects.filter(organization=organization).first()
         if config:
-            for field in (slot, "round_off_ledger"):
-                mapped = getattr(config, field, None)
-                if mapped is not None and mapped.organization_id == organization.id:
-                    return mapped
+            mapped = getattr(config, slot, None)
+            if mapped is not None and mapped.organization_id == organization.id:
+                return mapped
             parents = config.round_off_parents.all()
             if parents.exists():
                 ledger = (
                     Ledger.objects
-                    .filter(organization=organization, parent__in=parents)
+                    .filter(
+                        organization=organization, parent__in=parents,
+                        name__icontains='round',
+                    )
                     .order_by('name')
                     .first()
                 )
@@ -112,7 +125,7 @@ def _pick_adjustment_ledger(organization, kind, sales_side=False):
     An amount with no ledger went into the sync XML as a ledger literally
     named "No Tax Ledger".
 
-    Only the explicit mapping is read. There is deliberately no scan of
+    Only this side's explicit mapping is read. There is deliberately no scan of
     the parent group: a new config is seeded with "Indirect Expenses" for
     all three, and the first ledger there alphabetically is whatever the
     org happens to have — a cess amount came out stamped "Discount
@@ -125,11 +138,14 @@ def _pick_adjustment_ledger(organization, kind, sales_side=False):
         config = TallyConfig.objects.filter(organization=organization).first()
         if config is None:
             return None
-        slots = ([f"{kind}_ledger_sales"] if sales_side else []) + [f"{kind}_ledger"]
-        for field in slots:
-            mapped = getattr(config, field, None)
-            if mapped is not None and mapped.organization_id == organization.id:
-                return mapped
+        # This side's slot only. The sales slot used to fall through to
+        # the purchase one, which put the supplier-side ledger on every
+        # sales voucher of an org that had filled just the Purchase
+        # column — the one thing the two columns exist to prevent.
+        field = f"{kind}_ledger_sales" if sales_side else f"{kind}_ledger"
+        mapped = getattr(config, field, None)
+        if mapped is not None and mapped.organization_id == organization.id:
+            return mapped
         return None
     except Exception:
         return None
