@@ -193,10 +193,11 @@ def analyze_payment_bill_with_ai(bill, organization):
 
 
 def validate_payment_bill_ownership(json_data, organization):
-    """Validate if the payment bill belongs to the organization — delegates to shared service.
+    """Does this payment voucher belong to the organisation?
 
-    Checks the ``to`` field (customer/recipient). Lenient when no customer info
-    is present (common for general receipts).
+    The organisation is the one paying, so its name is read from the
+    document's ``to`` field. Lenient when the document carries no
+    recipient at all.
     """
     from apps.common.services.ownership import validate_bill_ownership_simple
     return validate_bill_ownership_simple(

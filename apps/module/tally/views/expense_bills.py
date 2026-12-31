@@ -61,6 +61,7 @@ from .journal_common import (
     find_journal_tax_ledger,
     process_existing_journal_analysis_data,
     extract_journal_bill_number,
+    journal_bill_analyze,
     journal_sync_external_handler,
     journal_bills_sync_list,
     sync_journal_bill,
@@ -133,10 +134,11 @@ def analyze_expense_bill_with_ai(bill, organization):
 
 
 def validate_expense_bill_ownership(json_data, organization):
-    """Validate if the expense bill belongs to the organization — delegates to shared service.
+    """Does this Journal Entry belong to the organisation?
 
-    Checks the ``to`` field (customer/recipient). Lenient when no customer info
-    is present (common for general receipts).
+    The organisation is the one being billed, so its name is read from
+    the document's ``to`` field. Lenient when the document carries no
+    recipient at all.
     """
     from apps.common.services.ownership import validate_bill_ownership_simple
     return validate_bill_ownership_simple(
@@ -287,122 +289,7 @@ def expense_bill_processing_status(request, org_id, bill_id):
 @permission_classes([IsAuthenticated, HasOrgPermission])
 def expense_bill_analyze(request, org_id):
     """Analyze expense bill using OpenAI"""
-    serializer = ExpenseBillAnalysisRequestSerializer(data=request.data)
-    if not serializer.is_valid():
-        return Response({
-            'error': 'Invalid Analysis Request',
-            'message': 'The expense bill analysis request data is invalid. Please ensure the bill_id is provided and valid.',
-            'details': serializer.errors,
-            'error_code': 'INVALID_ANALYSIS_REQUEST'
-        }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
-
-    bill_id = serializer.validated_data['bill_id']
-    organization = get_organization_from_request(request, org_id)
-
-    try:
-        bill = TallyExpenseBill.objects.alive().get(
-            id=bill_id,
-            organization=organization
-        )
-    except TallyExpenseBill.DoesNotExist:
-        return Response(
-            {'error': 'Bill not found'},
-            status=status.HTTP_404_NOT_FOUND
-        )
-
-    if bill.process:
-        return Response({
-            'message': 'Expense Bill Already Analyzed',
-            'data': 'This expense bill has already been processed and analyzed. Use the verification endpoint to modify the analyzed data.',
-            'error_code': 'EXPENSE_BILL_ALREADY_PROCESSED'
-        }, status=status.HTTP_200_OK)
-
-    try:
-        # Check if bill already has analyzed data
-        if bill.analysed_data:
-            logger.info(f"Using existing analyzed data for expense bill {bill_id}")
-            analyzed_bill = process_existing_expense_analysis_data(bill, bill.analysed_data, organization)
-        else:
-            logger.info(f"Running new OpenAI analysis for expense bill {bill_id}")
-            analysis_result = analyze_expense_bill_with_ai(bill, organization)
-            if isinstance(analysis_result, dict) and not analysis_result.get('success'):
-                return Response({
-                    'error': 'Expense Bill Analysis Failed',
-                    'message': 'The expense bill analysis could not be completed. This might be due to poor image quality, unsupported file format, or AI service issues.',
-                    'details': analysis_result.get('error', 'Unknown error'),
-                    'error_code': 'EXPENSE_ANALYSIS_FAILED'
-                }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-            analyzed_bill = analysis_result if not isinstance(analysis_result, dict) else analysis_result.get('analyzed_bill')
-
-        # Check for duplicate bills after analysis
-        is_duplicate, duplicate_bills, max_similarity = check_duplicate_tally_expense_bill(bill, organization)
-
-        # Persist duplicate metadata (was imported but never called;
-        # duplicate badge on list stayed empty). Mirror of vendor bill fix.
-        try:
-            update_bill_duplicate_metadata(bill, duplicate_bills or [], max_similarity or 0)
-        except Exception as meta_err:
-            logger.warning(
-                "Failed to persist duplicate metadata for expense bill %s: %s",
-                bill.id, meta_err,
-            )
-
-        response_data = {
-            "detail": "Tally expense bill analyzed successfully",
-            "analyzed_bill": TallyExpenseAnalyzedBillSerializer(analyzed_bill).data
-        }
-
-        # Add duplicate warnings if found
-        if is_duplicate:
-            duplicate_warnings = []
-            from apps.common.views import generate_signed_bill_file_url
-            for dup in duplicate_bills:
-                duplicate_bill = dup['bill']
-                # Build bill URL — signed so the frontend viewer can load
-                # it even though the media endpoint requires auth.
-                bill_url = None
-                if duplicate_bill.file:
-                    try:
-                        bill_url = generate_signed_bill_file_url(
-                            duplicate_bill.file, request=request,
-                        )
-                    except Exception:
-                        bill_url = None
-
-                duplicate_warnings.append({
-                    "duplicate_bill_id": str(duplicate_bill.id),
-                    "duplicate_bill_name": duplicate_bill.bill_munshi_name,
-                    "duplicate_bill_url": bill_url,
-                    "similarity_score": round(dup['similarity_score'], 2),
-                    "match_reasons": dup['match_reasons'],
-                    "invoice_number": dup['invoice_number'],
-                    "vendor_name": dup['vendor_name'],
-                    "total": dup['total'],
-                    "date": dup['date'],
-                    "status": duplicate_bill.status
-                })
-
-            response_data.update({
-                "duplicate_warning": True,
-                "duplicate_count": len(duplicate_bills),
-                "max_similarity": round(max_similarity, 2),
-                "duplicate_bills": duplicate_warnings,
-                "warning_message": f"{round(max_similarity, 1)}% similar to "
-                                  f"{len(duplicate_bills)} existing bill(s)."
-            })
-
-            logger.warning(f"Duplicate Tally expense bill detected for {bill.bill_munshi_name} - {len(duplicate_bills)} similar bills found")
-
-        return Response(response_data, status=status.HTTP_200_OK)
-
-    except Exception as e:
-        logger.error(f"Expense bill analysis failed: {str(e)}")
-        return Response({
-            'error': 'Expense Bill Analysis Failed',
-            'message': 'The expense bill analysis could not be completed. This might be due to poor image quality, unsupported file format, or AI service issues.',
-            'details': str(e),
-            'error_code': 'EXPENSE_ANALYSIS_FAILED'
-        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    return journal_bill_analyze(request, org_id, EXPENSE_FEED)
 
 
 def process_existing_expense_analysis_data(bill, existing_data, organization):

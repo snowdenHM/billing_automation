@@ -597,7 +597,9 @@ def journal_bill_analyze(request, org_id, feed):
         # Persist duplicate metadata so subsequent list/detail reads
         # surface the warning without re-running the fuzzy check.
         try:
-            update_bill_duplicate_metadata(bill, duplicate_bills, max_similarity)
+            update_bill_duplicate_metadata(
+                bill, duplicate_bills or [], max_similarity or 0,
+            )
         except Exception as meta_err:
             logger.warning(f"Failed to persist {kind} duplicate metadata: {meta_err}")
 

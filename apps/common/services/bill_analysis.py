@@ -1699,44 +1699,6 @@ def get_receipt_bill_prompt():
     )
 
 
-def get_journal_bill_prompt():
-    """Return the OpenAI prompt for journal bill analysis (journal entries)."""
-    return (
-        "Analyze this Indian journal entry/bill image very carefully and extract ALL visible information in JSON format.\n"
-        + _GST_EXTRACTION_PREAMBLE
-        + """
-    🎯 MANDATORY JSON STRUCTURE:
-    {
-        "invoiceNumber": "Invoice/Bill number as shown on document",
-        "dateIssued": "Invoice/Bill date in YYYY-MM-DD format",
-        "dueDate": "Due date in YYYY-MM-DD format if mentioned, empty string if not",
-        "from": {
-            "name": "Vendor/Company name (who is sending the bill)",
-            "address": "Complete vendor address",
-            "gst_number": "Vendor's GST number or empty string if not found - FIELD IS MANDATORY"
-        },
-        "to": {
-            "name": "Customer name (who is receiving the bill)",
-            "address": "Complete customer address",
-            "gst_number": "Customer's GST number or empty string if not found - FIELD IS MANDATORY"
-        },
-        "journal_entries": [
-            {
-                "account": "Account name",
-                "description": "Description",
-                "debit": 0,
-                "credit": 0
-            }
-        ],
-        "total": 0,
-        "igst": 0,
-        "cgst": 0,
-        "sgst": 0
-    }
-"""
-    )
-
-
 # ---------------------------------------------------------------------------
 # High-level convenience: file → analysed JSON
 # ---------------------------------------------------------------------------
