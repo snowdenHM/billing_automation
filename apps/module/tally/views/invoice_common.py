@@ -1147,11 +1147,12 @@ def process_analysis(bill, json_data, organization, *, feed):
 
         # Handle different JSON response formats from OpenAI
         if isinstance(json_data, dict):
-            # Check if this is a fallback response due to parsing error
-            if "error" in json_data and json_data.get("error") == "json_parse_failed":
-                logger.warning("Processing fallback JSON data due to parsing error")
-                relevant_data = json_data.get("fallback_data", {})
-            elif "properties" in json_data:
+            # There is no "parse failed" payload to handle here any more. The
+            # parser used to answer an unreadable response with a stand-in
+            # dict, and this branch read it and carried on, logging a warning
+            # and storing a voucher with no amount and no lines. It raises
+            # now, so an unreadable response never reaches this function.
+            if "properties" in json_data:
                 # Handle schema format - extract from properties with safe access
                 try:
                     relevant_data = {

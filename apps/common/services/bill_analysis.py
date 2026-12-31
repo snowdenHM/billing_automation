@@ -622,7 +622,10 @@ def call_openai_analysis(image_base64, mime_type, prompt, model="gpt-4o",
 def parse_openai_json_response(raw):
     """Best-effort JSON extraction from an OpenAI text response.
 
-    Tries: markdown stripping → direct parse → brace extraction → fallback dict.
+    Tries: markdown stripping → direct parse → brace extraction.
+
+    Raises ``ValueError`` if none of them yield JSON. It does NOT return a
+    stand-in payload — see the note at the end of the function.
     """
     # 0. Aggressive markdown code-block stripping
     # Some models wrap JSON in ```json\n...\n``` markers
@@ -669,22 +672,30 @@ def parse_openai_json_response(raw):
                 logger.debug(f"Brace extraction JSON parse failed: {e}")
                 pass
 
-    # 3. Fallback
+    # 3. Nothing parsed — this is a failed analysis, and it says so.
+    #
+    # This used to return a stand-in payload instead: invoiceNumber
+    # "PARSE_ERROR", a party called "VENDOR_PARSE_ERROR", zero total, no line
+    # items. Every caller stored it as if the analysis had succeeded. The
+    # operator got a voucher marked Analysed, carrying no amount and no lines,
+    # with nothing anywhere to say the model's answer had been unreadable —
+    # and, because the stand-in leaves ``to`` empty and the ownership check is
+    # lenient about an absent party, it was even flagged as the
+    # organisation's own. One is sitting on production as
+    # 20261230TR00004.
+    #
+    # Raising puts it on the path every other analysis failure takes: the
+    # feed's own ``analyze_*_with_ai`` re-raises, the view answers 500 with
+    # the reason, the task layer records ``processing_error``, and the bill
+    # stays un-analysed so it can be retried. See the note in
+    # ``journal_common.process_journal_analysis_data`` on how failure is
+    # recorded.
     logger.error("All JSON parsing attempts failed for OpenAI response")
     logger.error(f"Raw response (first 500 chars): {raw[:500]}")
-    return {
-        "error": "json_parse_failed",
-        "raw_response": raw[:500] + "..." if len(raw) > 500 else raw,
-        "fallback_data": {
-            "invoiceNumber": "PARSE_ERROR",
-            "dateIssued": "",
-            "dueDate": "",
-            "from": {"name": "VENDOR_PARSE_ERROR", "address": "", "gst_number": ""},
-            "to": {"name": "", "address": "", "gst_number": ""},
-            "totalAmount": 0,
-            "lineItems": [],
-        },
-    }
+    raise ValueError(
+        "The AI response could not be read as JSON. First 500 characters: "
+        + (raw[:500] + "..." if len(raw) > 500 else raw)
+    )
 
 
 def ensure_gst_fields(json_data):
@@ -695,7 +706,9 @@ def ensure_gst_fields(json_data):
     if not isinstance(json_data, dict):
         return json_data
 
-    data = json_data.get("fallback_data", json_data)
+    # No ``fallback_data`` wrapper exists any more — the parser raises on an
+    # unreadable response rather than wrapping a stand-in payload.
+    data = json_data
 
     for section in ("from", "to"):
         if section not in data or not isinstance(data[section], dict):
