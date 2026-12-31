@@ -2488,6 +2488,14 @@ def prepare_receipt_sync_data(analyzed_bill, organization):
     }
     for _tax_type, amount, ledger, dc in extras:
         amt = _money(amount)
+        # A TDS amount with no ledger used to drop out of the voucher in
+        # silence, leaving the entry short. The setup page saves the
+        # mapping; read it before giving up.
+        if amt != 0 and not ledger and _tax_type == "tds":
+            from ..models import _pick_adjustment_ledger
+            ledger = _pick_adjustment_ledger(
+                organization, "tds", sales_side=True,
+            )
         if amt == 0 or not ledger:
             continue
         ledgers_payload.append({

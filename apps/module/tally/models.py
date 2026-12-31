@@ -102,6 +102,38 @@ def _pick_round_off_ledger(organization, slot="round_off_ledger"):
 
 
 
+
+def _pick_adjustment_ledger(organization, kind, sales_side=False):
+    """The ledger a discount, cess or freight amount posts to.
+
+    Same shape as ``_pick_round_off_ledger`` and for the same reason: the
+    setup page saves ``discount_ledger`` / ``cess_ledger`` /
+    ``freight_ledger`` (and their ``_sales`` twins) and nothing read them.
+    An amount with no ledger went into the sync XML as a ledger literally
+    named "No Tax Ledger".
+
+    Only the explicit mapping is read. There is deliberately no scan of
+    the parent group: a new config is seeded with "Indirect Expenses" for
+    all three, and the first ledger there alphabetically is whatever the
+    org happens to have — a cess amount came out stamped "Discount
+    Allowed". That is the round-off bug over again. Unmapped stays
+    unmapped and stays visible.
+    """
+    if organization is None:
+        return None
+    try:
+        config = TallyConfig.objects.filter(organization=organization).first()
+        if config is None:
+            return None
+        slots = ([f"{kind}_ledger_sales"] if sales_side else []) + [f"{kind}_ledger"]
+        for field in slots:
+            mapped = getattr(config, field, None)
+            if mapped is not None and mapped.organization_id == organization.id:
+                return mapped
+        return None
+    except Exception:
+        return None
+
 def _settle_round_off(gap, stated, threshold, keep_printed=False):
     """The round off to post, given the gap the voucher has to close.
 

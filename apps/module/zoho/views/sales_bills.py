@@ -536,9 +536,16 @@ def sales_bill_sync_view(request, org_id, bill_id):
     except ValueError as e:
         return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
+    # The invoice number comes off the document the operator verified.
+    # With auto-numbering on in Zoho Books -- the default -- Zoho refuses
+    # any number but its own: "Number entered does not match the
+    # auto-generated number. To proceed, please disable auto-generation
+    # and continue." This tells it to take ours for this invoice without
+    # the client having to change a setting in their books.
     url = (
         f"{zoho_api_base(current_token)}/books/v3/invoices"
         f"?organization_id={current_token.organisationId}"
+        f"&ignore_auto_number_generation=true"
     )
     headers = {
         'Authorization': f'Zoho-oauthtoken {current_token.accessToken}',

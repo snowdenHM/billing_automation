@@ -2190,10 +2190,21 @@ def sync_payload(analyzed_bill, organization, cache=None, *, feed):
         "freight": "Indirect Expenses",
         "round_off": "Indirect Expenses",
     }
+    # A discount, cess or freight amount with no ledger used to post to a
+    # ledger literally named "No Tax Ledger". The setup page saves a
+    # mapping for each of these and nothing read it, so read it here.
+    _sales_side = any(
+        word in type(analyzed_bill).__name__ for word in ("Sales", "Receipt")
+    )
     for tax_type, amount, ledger in extras:
         amt = _money(amount)
         if amt == 0:
             continue
+        if ledger is None and tax_type in ("discount", "cess", "freight"):
+            from ..models import _pick_adjustment_ledger
+            ledger = _pick_adjustment_ledger(
+                organization, tax_type, sales_side=_sales_side,
+            )
         ledgers_payload.append({
             "amount": _fmt_money(amt),
             "ledger": str(ledger) if ledger else "No Tax Ledger",
