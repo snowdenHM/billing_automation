@@ -22,12 +22,14 @@ import re
 from django.test import SimpleTestCase
 
 
-# The shared invoice module counts too: the purchase and sales
-# success blocks live there now, and a sweep that skipped it would
-# pass by finding nothing in those two feeds.
+# The shared modules count too: the purchase and sales success blocks
+# live in invoice_common, and the three journal feeds' blocks live in
+# journal_common. A sweep that skipped them would pass by finding
+# nothing in those feeds.
 VIEWS = sorted(
     glob.glob("apps/module/tally/views/*_bills.py")
-    + ["apps/module/tally/views/invoice_common.py"]
+    + ["apps/module/tally/views/invoice_common.py",
+       "apps/module/tally/views/journal_common.py"]
 )
 SUCCESS = 'bill.process = True'
 CLEAR = 'bill.processing_error = ""'

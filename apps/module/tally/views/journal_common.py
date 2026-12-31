@@ -108,6 +108,18 @@ class JournalFeed:
     route: str = ""
     #: Whether the payload carries ``parent`` on each ledger row.
     emit_ledger_extras: bool = True
+    #: The side a freshly analysed TDS amount posts on. Correction 28:
+    #: tax the party withheld out of what they owed us is receivable
+    #: from the department, so a receipt debits it.
+    tds_side: str = "credit"
+    #: Whether this feed's model carries ``tds_tcs_type``. Receipt has no
+    #: such column — see the note in ``process_journal_analysis_data``.
+    has_tcs: bool = True
+    #: ``to`` or ``from`` — the side of the document the ownership check
+    #: reads. A payment is issued to us; a receipt is issued by us.
+    ownership_field: str = "to"
+    #: The category a line falls back to when the AI gave none.
+    category_default: str = ""
 
 
 def _org_denied(org_id):
@@ -1188,3 +1200,365 @@ def prepare_journal_sync_data(analyzed_bill, organization, feed):
     }
 
     return {"data": bill_data}
+
+
+def process_journal_analysis_data(bill, json_data, organization, feed):
+    """Turn a fresh AI response into an analysed journal voucher."""
+    from django.db import transaction
+
+    from apps.common.converters import to_decimal as _to_decimal
+    from apps.common.services.ownership import validate_bill_ownership_simple
+    from apps.common.services.party_defaults import (
+        recall_party_default, resolve_line_defaults,
+    )
+    from apps.common.utils import parse_bill_date
+    from .helpers import find_coa_ledger
+    from ..models import TallyConfig, set_printed_round_off
+
+    kind = feed.kind
+    analysed_model = feed.analysed_model
+    product_model = feed.product_model
+
+    def _side(model):
+        return (
+            model.DebitCredit.CREDIT if feed.line_side == "credit"
+            else model.DebitCredit.DEBIT
+        )
+
+    try:
+        ownership_valid, ownership_message = validate_bill_ownership_simple(
+            json_data, organization, check_field=feed.ownership_field,
+            allow_empty=True, bill_type=f'{kind} bill',
+        )
+        if not ownership_valid:
+            logger.warning(
+                "%s bill %s ownership validation failed: %s",
+                feed.label, bill.id, ownership_message,
+            )
+        if hasattr(bill.__class__, 'ownership_validation_status'):
+            bill.ownership_validation_status = (
+                'passed' if ownership_valid else 'failed'
+            )
+        if hasattr(bill.__class__, 'ownership_validation_message'):
+            bill.ownership_validation_message = ownership_message
+
+        logger.info("Processing %s analysis data for bill %s", kind, bill.id)
+
+        relevant_data = {}
+        if isinstance(json_data, dict):
+            if "properties" in json_data:
+                # Key names mirror the prompt exactly, so this branch and
+                # the direct branch below store an identically-shaped
+                # ``analysed_data``. Duplicate detection reads
+                # ``invoiceNumber``, and the frontend falls back to it
+                # too — the old ``billNumber`` spelling matched neither.
+                try:
+                    relevant_data = {
+                        "invoiceNumber": safe_get_nested(json_data, ["properties", "invoiceNumber", "const"], ""),
+                        "dateIssued": safe_get_nested(json_data, ["properties", "dateIssued", "const"], ""),
+                        "dueDate": safe_get_nested(json_data, ["properties", "dueDate", "const"], ""),
+                        "from": safe_get_nested(json_data, ["properties", "from", "properties"], {}),
+                        "to": safe_get_nested(json_data, ["properties", "to", "properties"], {}),
+                        "expenses": extract_journal_lines_from_properties(
+                            json_data, alt_key=f"{kind}s"),
+                        "total": safe_get_nested(json_data, ["properties", "total", "const"], 0),
+                        "igst": safe_get_nested(json_data, ["properties", "igst", "const"], 0),
+                        "cgst": safe_get_nested(json_data, ["properties", "cgst", "const"], 0),
+                        "sgst": safe_get_nested(json_data, ["properties", "sgst", "const"], 0),
+                        "tds": safe_get_nested(json_data, ["properties", "tds", "const"], 0),
+                    }
+                except Exception as e:
+                    logger.warning(
+                        "Failed to extract from properties format, trying direct access: %s", e)
+                    relevant_data = json_data
+            else:
+                relevant_data = json_data
+        else:
+            logger.warning("Unexpected JSON data type: %s", type(json_data))
+            raise Exception("Invalid JSON data format from OpenAI")
+
+        # OCR sanity check — flags leading-digit misses on 7-8 digit
+        # amounts (Corrections 14 + 24).
+        try:
+            from apps.common.services.bill_analysis import check_ocr_totals_sanity
+            _sanity = check_ocr_totals_sanity(relevant_data)
+            relevant_data['_ocr_sanity'] = _sanity
+            if not _sanity.get('ok'):
+                logger.warning(
+                    "OCR sanity failed for %s bill %s: %s",
+                    kind, bill.id, _sanity.get('message'),
+                )
+        except Exception as _san_err:
+            logger.warning("OCR sanity check errored on bill %s: %s", bill.id, _san_err)
+
+        bill.analysed_data = relevant_data
+        bill.save(update_fields=['analysed_data'])
+
+        bill_number = extract_journal_bill_number(relevant_data)
+        bill_date = parse_bill_date(str(relevant_data.get('dateIssued', '')))
+        due_date_issued = str(relevant_data.get('dueDate', ''))
+        due_date = parse_bill_date(due_date_issued) if due_date_issued else None
+
+        igst_val = _to_decimal(relevant_data.get('igst', 0))
+        cgst_val = _to_decimal(relevant_data.get('cgst', 0))
+        sgst_val = _to_decimal(relevant_data.get('sgst', 0))
+        tds_val = _to_decimal(relevant_data.get('tds', 0))
+        total_val = _to_decimal(relevant_data.get('total', 0))
+
+        # The party slot is left BLANK by design (product spec) — the
+        # operator picks the Bank/Cash ledger. Auto-selecting a party
+        # ledger here would defeat that flow, so the lookup is skipped.
+        party_ledger = None
+
+        if igst_val > 0:
+            gst_type = analysed_model.GSTType.IGST
+        elif cgst_val > 0 or sgst_val > 0:
+            gst_type = analysed_model.GSTType.CGST_SGST
+        else:
+            gst_type = analysed_model.GSTType.UNKNOWN
+
+        igst_tax_ledger = find_journal_tax_ledger(
+            organization, float(igst_val), 0, 0, feed, ledger_type='bill',
+        ) if igst_val > 0 else None
+        cgst_tax_ledger = find_journal_tax_ledger(
+            organization, 0, float(cgst_val), 0, feed, ledger_type='bill',
+        ) if cgst_val > 0 else None
+        sgst_tax_ledger = find_journal_tax_ledger(
+            organization, 0, 0, float(sgst_val), feed, ledger_type='bill',
+        ) if sgst_val > 0 else None
+        coa_ledger = find_journal_tax_ledger(
+            organization, 0, 0, 0, feed, ledger_type=feed.coa_ledger_type)
+
+        logger.info(
+            "%s bill %s: total ₹%s, IGST %s, CGST %s, SGST %s, line ledger %s",
+            feed.label, bill_number, total_val,
+            igst_tax_ledger, cgst_tax_ledger, sgst_tax_ledger, coa_ledger,
+        )
+
+        # ``get_or_create`` is idempotent under the double-analysis race
+        # (see #4 audit) — if a row already exists its header fields are
+        # updated with the newer values (last-write-wins).
+        with transaction.atomic():
+            analyzed_bill, _created = analysed_model.objects.get_or_create(
+                selected_bill=bill,
+                defaults={
+                    feed.party_attr: party_ledger,
+                    "bill_no": bill_number,
+                    "bill_date": bill_date,
+                    "due_date": due_date,
+                    "igst": igst_val,
+                    "cgst": cgst_val,
+                    "sgst": sgst_val,
+                    "tds": tds_val,
+                    "total": total_val,
+                    "igst_taxes": igst_tax_ledger,
+                    "cgst_taxes": cgst_tax_ledger,
+                    "sgst_taxes": sgst_tax_ledger,
+                    "note": f"AI Analyzed {feed.label} Bill with Automation",
+                    "organization": organization,
+                    "gst_type": gst_type,
+                    "igst_debit_or_credit": feed.line_side,
+                    "cgst_debit_or_credit": feed.line_side,
+                    "sgst_debit_or_credit": feed.line_side,
+                    "tds_debit_or_credit": feed.tds_side,
+                },
+            )
+            if not _created:
+                setattr(analyzed_bill, feed.party_attr, party_ledger)
+                analyzed_bill.bill_no = bill_number
+                analyzed_bill.bill_date = bill_date
+                analyzed_bill.due_date = due_date
+                analyzed_bill.igst = igst_val
+                analyzed_bill.cgst = cgst_val
+                analyzed_bill.sgst = sgst_val
+                analyzed_bill.tds = tds_val
+                # Analysis reads TDS only, so a TCS picked before this
+                # re-analysis no longer describes the amount, and neither
+                # does the TCS ledger. It falls back to the configured TDS
+                # ledger instead of an empty box: a voucher carrying a TDS
+                # figure with no ledger is refused by the sync as
+                # unbalanced, and the operator is not told which box to
+                # fill. The receipt model has no TCS column at all, so
+                # this cannot run there.
+                if feed.has_tcs and analyzed_bill.tds_tcs_type == "TCS":
+                    _config = TallyConfig.objects.filter(
+                        organization=organization,
+                    ).first()
+                    analyzed_bill.tds_tcs_type = "TDS"
+                    analyzed_bill.tcs_rate = None
+                    analyzed_bill.tds_taxes = _config.tds_ledger if _config else None
+                    analyzed_bill.tds_debit_or_credit = feed.tds_side
+                analyzed_bill.total = total_val
+                analyzed_bill.igst_taxes = igst_tax_ledger
+                analyzed_bill.cgst_taxes = cgst_tax_ledger
+                analyzed_bill.sgst_taxes = sgst_tax_ledger
+                analyzed_bill.gst_type = gst_type
+                analyzed_bill.save()
+
+            # What this party's vouchers post to, if a verified one has
+            # taught us. The party is the party column — the Bank/Cash
+            # ledger is never what a default is keyed on. Analysis leaves
+            # the party blank today (the operator picks it), so this
+            # recalls nothing until it does not; wired here so the two
+            # paths cannot drift.
+            _party_default = recall_party_default(
+                organization=organization,
+                party=getattr(analyzed_bill, feed.party_attr, None),
+            )
+
+            rows = extract_journal_line_items(relevant_data, alt_key=f"{kind}s")
+            if not rows:
+                logger.warning(
+                    "%s bill %s: AI returned no line items (analysed_data keys: %s)",
+                    feed.label, bill.id,
+                    sorted(relevant_data.keys()) if isinstance(relevant_data, dict)
+                    else type(relevant_data),
+                )
+
+            product_instances = []
+            for row in (rows if isinstance(rows, list) else []):
+                if not isinstance(row, dict):
+                    continue
+                category = str(row.get('category', feed.category_default))
+                item_coa_ledger = find_coa_ledger(category, organization)
+                _coa, _ = resolve_line_defaults(
+                    mapped=None,
+                    party_default=_party_default,
+                    rate_based_ledger=item_coa_ledger or coa_ledger,
+                )
+                product_instances.append(product_model(
+                    item_details=str(row.get('description', '')),
+                    chart_of_accounts=_coa,
+                    amount=_to_decimal(row.get('amount', 0)),
+                    debit_or_credit=_side(product_model),
+                    organization=organization,
+                    **{feed.fk_name: analyzed_bill},
+                ))
+
+            if product_instances:
+                product_model.objects.bulk_create(product_instances)
+                logger.info(
+                    "Created %s %s products for bill %s",
+                    len(product_instances), kind, analyzed_bill.id,
+                )
+
+                # The consolidated row is built so the layout toggle has
+                # something to show. The voucher does NOT open in
+                # consolidated mode: analysis used to flip the flag on for
+                # any bill with two or more lines, so the operator's first
+                # sight of the voucher was an aggregate.
+                if len(product_instances) > 1:
+                    try:
+                        total_amount = sum(p.amount for p in product_instances)
+                        items_count = len(product_instances)
+                        item_details = [
+                            f'• {p.item_details} (Amount: ₹{p.amount})'
+                            for p in product_instances
+                        ]
+                        consolidated_details = (
+                            f'Consolidated {items_count} {kind} entries:\n'
+                            + '\n'.join(item_details)
+                        )
+                        feed.consolidated_model.objects.create(
+                            organization=organization,
+                            item_details=consolidated_details,
+                            chart_of_accounts=coa_ledger,
+                            amount=total_amount,
+                            debit_or_credit=_side(feed.consolidated_model),
+                            original_entries_count=items_count,
+                            consolidation_notes=(
+                                f'Auto-created with automation for {items_count} '
+                                f'{kind} entries'
+                            ),
+                            **{feed.fk_name: analyzed_bill},
+                        )
+                    except Exception as e:
+                        logger.error(
+                            "Error creating consolidated %s product for bill %s: %s",
+                            kind, analyzed_bill.id, e,
+                        )
+
+            # A successful analysis clears whatever the last failed one
+            # left behind. ``mark_processing_done`` does this for the
+            # background task, but the re-analyse endpoint never goes
+            # through it: it calls this function directly. So a bill that
+            # failed once and was then analysed successfully kept the old
+            # message for ever — the record showed "Analysed" with its
+            # data all present and an "AI analysis failed" error beside
+            # it, and the list drew a red Error badge on a fine row.
+            bill.status = feed.bill_model.BillStatus.ANALYSED
+            bill.process = True
+            bill.processing_error = ""
+            fields_to_update = ['status', 'process', 'processing_error']
+            if hasattr(bill, 'ownership_validation_status'):
+                fields_to_update.append('ownership_validation_status')
+            if hasattr(bill, 'ownership_validation_message'):
+                fields_to_update.append('ownership_validation_message')
+            bill.save(update_fields=fields_to_update)
+
+            duplicate_result = feed.check_duplicate(bill, organization)
+            if duplicate_result:
+                is_duplicate, _duplicate_bills, similarity_score = duplicate_result
+                if is_duplicate:
+                    logger.warning(
+                        "Potential duplicate %s bill, similarity %s",
+                        kind, similarity_score,
+                    )
+
+            # Fill the round off right after analysis, the way the vendor
+            # and sales vouchers already do. These three only ever computed
+            # it on Verify, and Verify would not pass until the voucher
+            # balanced — so the operator was asked to fix a difference using
+            # a field that stayed blank until they had already fixed it.
+            #
+            # Fills a gap under ₹1, or the round off the invoice prints; any
+            # other mismatch still surfaces.
+            set_printed_round_off(
+                analyzed_bill, _to_decimal(relevant_data.get('round_off', 0)),
+                _side(analysed_model),
+            )
+            try:
+                analyzed_bill.compute_round_off(keep_printed=True)
+            except Exception as round_off_err:
+                logger.warning(
+                    "Auto round-off failed for %s bill %s: %s",
+                    kind, analyzed_bill.id, round_off_err,
+                )
+
+            return analyzed_bill
+
+    except Exception as e:
+        logger.error(
+            "Error processing %s analysis data: %s - Data: %s", kind, e, json_data)
+        # The status is deliberately left alone.
+        #
+        # This block used to assign BillStatus.FAILED, and that member
+        # does not exist — DRAFT, ANALYSED, VERIFIED and SYNCED are the
+        # only four. On Python 3.11 the enum raises AttributeError('FAILED')
+        # right here, so the handler threw before saving anything and the
+        # message the operator saw was the bare word "FAILED" instead of
+        # whatever actually went wrong. A real advisory-lock failure
+        # reached a client that way.
+        #
+        # Failure is recorded by processing_error / the failed processing
+        # stage, which the task layer sets.
+        fields_to_update = []
+        if hasattr(bill, 'ownership_validation_status'):
+            bill.ownership_validation_status = 'error'
+            fields_to_update.append('ownership_validation_status')
+        if hasattr(bill, 'ownership_validation_message'):
+            bill.ownership_validation_message = f"Processing failed: {str(e)}"
+            fields_to_update.append('ownership_validation_message')
+        if fields_to_update:
+            try:
+                bill.save(update_fields=fields_to_update)
+            except Exception as save_error:
+                # Recording the failure must not replace it.
+                logger.error(
+                    "Could not record the failure on bill %s: %s: %s",
+                    bill.id, type(save_error).__name__, save_error,
+                )
+        raise Exception(
+            f"Error processing {kind} analysis data: "
+            f"{type(e).__name__}: {e}"
+        ) from e
