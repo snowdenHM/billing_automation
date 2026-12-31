@@ -51,6 +51,12 @@ from apps.common.services.duplicate_detection import check_duplicate_bill, updat
 from apps.common.services.pdf_processing import split_pdf_to_bills
 from apps.common.services.bill_analysis import analyze_bill_file, get_expense_bill_prompt
 from apps.organizations.models import Organization
+from .journal_common import (
+    JournalFeed,
+    journal_sync_external_handler,
+    sync_journal_bill_external,
+    verify_journal_bill,
+)
 from .helpers import ledger_by_id
 from ..models import (
     set_printed_round_off,
@@ -1010,115 +1016,7 @@ def expense_bill_detail(request, org_id, bill_id):
 @permission_classes([IsAuthenticated, HasOrgPermission])
 def expense_bill_verify(request, org_id):
     """Verify analyzed expense bill with user modifications"""
-    bill_id = request.data.get('bill_id')
-    analyzed_bill_id = request.data.get('analyzed_bill')
-    analyzed_data = request.data.get('analyzed_data')
-
-    organization = get_organization_from_request(request, org_id)
-    if not organization:
-        return Response(
-            {
-                'error': 'Organization Access Denied',
-                'message': f'Organization with ID {org_id} not found or you do not have access to it. Please check the organization ID and your permissions.',
-                'error_code': 'ORG_NOT_FOUND'
-            },
-            status=status.HTTP_404_NOT_FOUND
-        )
-
-    if not bill_id or not analyzed_bill_id:
-        return Response(
-            {
-                'error': 'Missing Required Parameters',
-                'message': 'Both bill_id and analyzed_bill parameters are required for expense bill verification. Please provide both values.',
-                'error_code': 'REQUIRED_PARAMS_MISSING'
-            },
-            status=status.HTTP_422_UNPROCESSABLE_ENTITY
-        )
-
-    try:
-        bill = TallyExpenseBill.objects.alive().get(id=bill_id, organization=organization)
-        analyzed_bill = TallyExpenseAnalyzedBill.objects.get(id=analyzed_bill_id, organization=organization)
-    except (TallyExpenseBill.DoesNotExist, TallyExpenseAnalyzedBill.DoesNotExist):
-        return Response(
-            {
-                'error': 'Expense Bill or Analysis Data Not Found',
-                'message': f'Expense bill with ID {bill_id} or its analyzed data not found. Please ensure the expense bill exists and has been analyzed.',
-                'error_code': 'EXPENSE_BILL_OR_ANALYSIS_NOT_FOUND'
-            },
-            status=status.HTTP_404_NOT_FOUND
-        )
-
-    # Allow re-verification of Synced bills only if tally_synced is still False
-    allowed_statuses = [TallyExpenseBill.BillStatus.ANALYSED, TallyExpenseBill.BillStatus.VERIFIED]
-    if bill.status == TallyExpenseBill.BillStatus.SYNCED and not bill.tally_synced:
-        allowed_statuses.append(TallyExpenseBill.BillStatus.SYNCED)
-
-    if bill.status not in allowed_statuses:
-        return Response(
-            {
-                'error': 'Invalid Expense Bill Status',
-                'message': f'Expense bill must be in "Analysed", "Verified", or "Synced" (not yet posted to Tally) status to perform verification. Current status: {bill.status}',
-                'current_status': bill.status,
-                'required_status': ['Analysed', 'Verified', 'Synced (not posted)'],
-                'error_code': 'INVALID_EXPENSE_BILL_STATUS'
-            },
-            status=status.HTTP_422_UNPROCESSABLE_ENTITY
-        )
-
-    try:
-        # Update the analyzed bill with user modifications
-        _before_verify = snapshot_bill_fields(analyzed_bill)
-        verified_bill = update_analyzed_expense_bill_data(analyzed_bill, analyzed_data, organization)
-
-        # Recompute round-off after products & tax fields are persisted so the
-        # journal entry can balance in Tally.
-        try:
-            verified_bill.compute_round_off()
-        except Exception as round_off_err:
-            logger.warning(
-                f"Round-off computation failed for expense bill {verified_bill.id}: {round_off_err}"
-            )
-
-        # Update bill status to verified
-        bill.status = TallyExpenseBill.BillStatus.VERIFIED
-        bill.save(update_fields=['status'])
-        # Correction N3: what the operator picked for this party is
-        # kept, so the next bill from them can offer it instead of
-        # asking again. Best effort by design — see the service.
-        remember_party_choices(
-            verified_bill, module="tally", bill_type="expense",
-        )
-        _verify_changes = diff_fields(
-            _before_verify,
-            snapshot_bill_fields(verified_bill),
-            labels=BILL_FIELD_LABELS,
-        )
-        record_activity(
-            bill, BillActivity.Action.VERIFIED,
-            actor=request.user,
-            summary=(
-                f"Verified with {len(_verify_changes)} change(s)"
-                if _verify_changes else "Verified with no changes"
-            ),
-            changes=_verify_changes,
-        )
-
-        # Return the updated data in the same structured format
-        response_data = get_structured_expense_bill_data(verified_bill, organization)
-
-        return Response({
-            "message": "Expense bill verified successfully",
-            "analyzed_data": response_data
-        }, status=status.HTTP_200_OK)
-
-    except Exception as e:
-        logger.error(f"Expense bill verification failed: {str(e)}")
-        return Response({
-            'error': 'Expense Bill Verification Failed',
-            'message': 'The expense bill verification process encountered an error. This could be due to invalid data or debit/credit imbalance. Please check your entries and try again.',
-            'details': str(e),
-            'error_code': 'EXPENSE_VERIFICATION_FAILED'
-        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    return verify_journal_bill(request, org_id, EXPENSE_FEED)
 
 
 def update_analyzed_expense_bill_data(analyzed_bill, analyzed_data, organization):
@@ -2065,22 +1963,7 @@ def expense_bill_sync(request, org_id):
 
 def expense_bill_sync_external_handler(sync_data, org_id, organization):
     """Handle external sync with the provided payload"""
-    try:
-        # Log the sync attempt
-        logger.info(f"External expense sync handler called for organization {organization.id}")
-        logger.info(f"Expense sync data: {json.dumps(sync_data, indent=2)}")
-
-        # Here you can add any external API calls or processing
-        # For now, we'll just return a success response
-        return {
-            "status": "success",
-            "message": "Expense payload received and processed",
-            "data": sync_data
-        }
-
-    except Exception as e:
-        logger.error(f"External expense sync handler failed: {str(e)}")
-        raise Exception(f"External expense sync failed: {str(e)}")
+    return journal_sync_external_handler(sync_data, org_id, organization, EXPENSE_FEED)
 
 
 # ============================================================================
@@ -2432,50 +2315,17 @@ def prepare_expense_sync_data(analyzed_bill, organization):
 @permission_classes([IsAuthenticated, HasOrgPermission])
 def expense_bill_sync_external(request, org_id):
     """Accept expense bill payload for external system sync"""
-    organization = get_organization_from_request(request, org_id)
-    if not organization:
-        return Response(
-            {
-                'error': 'Organization Access Denied',
-                'message': f'Organization with ID {org_id} not found or you do not have access to it. Please check the organization ID and your permissions.',
-                'error_code': 'ORG_NOT_FOUND'
-            },
-            status=status.HTTP_404_NOT_FOUND
-        )
+    return sync_journal_bill_external(request, org_id, EXPENSE_FEED)
 
-    # Get the payload from request data
-    payload = request.data
 
-    if not payload:
-        return Response(
-            {
-                'error': 'Missing Payload',
-                'message': 'No payload data provided for external expense sync. Please provide the expense bill data to be processed.',
-                'error_code': 'NO_EXPENSE_PAYLOAD_PROVIDED'
-            },
-            status=status.HTTP_422_UNPROCESSABLE_ENTITY
-        )
-
-    try:
-        # Log the received payload
-        logger.info(f"External expense sync received payload for organization {organization.id}")
-        logger.info(f"Expense Payload: {json.dumps(payload, indent=2)}")
-
-        # Here you can process the payload as needed
-        # For now, we'll just acknowledge receipt
-
-        return Response({
-            'message': 'Expense payload received and processed successfully',
-            'organization_id': str(organization.id),
-            'payload_received': True,
-            'timestamp': datetime.now().isoformat()
-        }, status=status.HTTP_200_OK)
-
-    except Exception as e:
-        logger.error(f"External expense sync failed: {str(e)}")
-        return Response({
-            'error': 'External Expense Sync Processing Failed',
-            'message': 'There was an error processing the external expense sync payload. This could be due to invalid data format or system issues.',
-            'details': str(e),
-            'error_code': 'EXTERNAL_EXPENSE_SYNC_FAILED'
-        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+# One descriptor, built once: what this feed is, for the shared journal
+# views in ``journal_common``.
+EXPENSE_FEED = JournalFeed(
+    kind="expense",
+    label="Expense",
+    code="EXPENSE",
+    bill_model=TallyExpenseBill,
+    analysed_model=TallyExpenseAnalyzedBill,
+    update_analysed=lambda *a: update_analyzed_expense_bill_data(*a),
+    structured_data=lambda *a: get_structured_expense_bill_data(*a),
+)

@@ -1,0 +1,79 @@
+{
+  "bill_date": "01-12-2026",
+  "bill_details": {
+    "bill_number": "VERIFY-4",
+    "company_id": "Verify Frozen Org",
+    "date": "01-12-2026",
+    "due_date": null,
+    "total_amount": 11800.0,
+    "voucher": ""
+  },
+  "bill_no": "VERIFY-4",
+  "consolidate": false,
+  "consolidate_prod": [],
+  "due_date": null,
+  "gst_lines": [],
+  "note": "Enter Your Description",
+  "payment_items": [
+    {
+      "amount": 11800.0,
+      "chart_of_accounts": "Office Expenses",
+      "chart_of_accounts_id": "<id>",
+      "debit_or_credit": "credit",
+      "id": "<id>",
+      "item_details": "Consulting"
+    }
+  ],
+  "payment_mode": {
+    "id": "<id>",
+    "name": "HDFC Bank"
+  },
+  "taxes": {
+    "cgst": {
+      "amount": 0.0,
+      "debit_or_credit": "debit",
+      "ledger": "",
+      "ledger_id": null
+    },
+    "igst": {
+      "amount": 0.0,
+      "debit_or_credit": "debit",
+      "ledger": "",
+      "ledger_id": null
+    },
+    "other_adjustment": {
+      "amount": 0.0,
+      "debit_or_credit": "debit",
+      "ledger": "",
+      "ledger_id": null
+    },
+    "round_off": {
+      "amount": 0.0,
+      "debit_or_credit": "debit",
+      "ledger": "",
+      "ledger_id": null
+    },
+    "sgst": {
+      "amount": 0.0,
+      "debit_or_credit": "debit",
+      "ledger": "",
+      "ledger_id": null
+    },
+    "tds": {
+      "amount": 0.0,
+      "debit_or_credit": "debit",
+      "ledger": "",
+      "ledger_id": null
+    }
+  },
+  "total_amount": 11800.0,
+  "vendor": {
+    "company": "",
+    "gst_in": "",
+    "id": "<id>",
+    "master_id": "",
+    "name": "Frozen Supplier",
+    "vendor_name": "Frozen Supplier"
+  },
+  "voucher_date": "02-12-2026"
+}

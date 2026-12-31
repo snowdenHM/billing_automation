@@ -27,6 +27,15 @@ from decimal import Decimal
 from django.test import TestCase
 
 from apps.module.tally import models as m
+from apps.module.tally.views.expense_bills import (
+    get_structured_expense_bill_data as expense_body,
+)
+from apps.module.tally.views.payment_bills import (
+    get_structured_payment_bill_data as payment_body,
+)
+from apps.module.tally.views.receipt_bills import (
+    get_structured_receipt_bill_data as receipt_body,
+)
 from apps.module.tally.views.sales_bills import (
     get_structured_bill_data as sales_body,
 )
@@ -76,6 +85,8 @@ class VerifyResponseIsFrozenTests(TestCase):
         cls.sales = ledger("Sales 18%", "Sales Accounts")
         cls.igst = ledger("IGST 18%", "Duties & Taxes")
         cls.round_off = ledger("Round Off", "Indirect Expenses")
+        cls.expense = ledger("Office Expenses", "Indirect Expenses")
+        cls.bank = ledger("HDFC Bank", "Bank Accounts")
 
     # -- fixtures ----------------------------------------------------
     def _vendor(self):
@@ -126,6 +137,61 @@ class VerifyResponseIsFrozenTests(TestCase):
         )
         return analysed
 
+    def _expense(self):
+        bill = m.TallyExpenseBill.objects.create(
+            organization=self.org, status="Analysed", analysed_data={},
+        )
+        analysed = m.TallyExpenseAnalyzedBill.objects.create(
+            organization=self.org, selected_bill=bill, vendor=self.vendor,
+            bill_no="VERIFY-3", bill_date="2026-12-01",
+            voucher_date="2026-12-02", total=Decimal("11800.00"),
+            igst=Decimal("1800.00"), igst_taxes=self.igst,
+            gst_type="IGST", note="a note", consolidate=False,
+        )
+        m.TallyExpenseAnalyzedProduct.objects.create(
+            organization=self.org, expense_bill=analysed,
+            item_details="Consulting", chart_of_accounts=self.expense,
+            amount=Decimal("10000.00"), debit_or_credit="debit",
+        )
+        return analysed
+
+    def _payment(self):
+        bill = m.TallyPaymentBill.objects.create(
+            organization=self.org, status="Analysed", analysed_data={},
+        )
+        analysed = m.TallyPaymentAnalyzedBill.objects.create(
+            organization=self.org, selected_bill=bill, vendor=self.vendor,
+            vendor_debit_or_credit="debit", vendor_amount=Decimal("11800.00"),
+            payment_mode=self.bank, bill_no="VERIFY-4",
+            bill_date="2026-12-01", voucher_date="2026-12-02",
+            total=Decimal("11800.00"), consolidate=False,
+        )
+        m.TallyPaymentAnalyzedProduct.objects.create(
+            organization=self.org, payment_bill=analysed,
+            item_details="Consulting", chart_of_accounts=self.expense,
+            amount=Decimal("11800.00"), debit_or_credit="credit",
+        )
+        return analysed
+
+    def _receipt(self):
+        bill = m.TallyReceiptBill.objects.create(
+            organization=self.org, status="Analysed", analysed_data={},
+        )
+        analysed = m.TallyReceiptAnalyzedBill.objects.create(
+            organization=self.org, selected_bill=bill, customer=self.customer,
+            customer_debit_or_credit="debit",
+            customer_amount=Decimal("11800.00"),
+            receipt_mode=self.bank, bill_no="VERIFY-5",
+            bill_date="2026-12-01", voucher_date="2026-12-02",
+            total=Decimal("11800.00"), consolidate=False,
+        )
+        m.TallyReceiptAnalyzedProduct.objects.create(
+            organization=self.org, receipt_bill=analysed,
+            item_details="Consulting", chart_of_accounts=self.sales,
+            amount=Decimal("11800.00"), debit_or_credit="credit",
+        )
+        return analysed
+
     def _check(self, name, body):
         snapshot = SNAPSHOTS / f"verify_{name}.json"
         rendered = json.dumps(
@@ -153,6 +219,15 @@ class VerifyResponseIsFrozenTests(TestCase):
     def test_the_sales_verify_response_is_unchanged(self):
         self._check("sales", sales_body(self._sales(), self.org))
 
+    def test_the_journal_verify_response_is_unchanged(self):
+        self._check("expense", expense_body(self._expense(), self.org))
+
+    def test_the_payment_verify_response_is_unchanged(self):
+        self._check("payment", payment_body(self._payment(), self.org))
+
+    def test_the_receipt_verify_response_is_unchanged(self):
+        self._check("receipt", receipt_body(self._receipt(), self.org))
+
     def test_each_feed_publishes_its_own_party_key(self):
         """The one thing the shared body takes as a parameter."""
         purchase = vendor_body(self._vendor(), self.org)
@@ -165,3 +240,16 @@ class VerifyResponseIsFrozenTests(TestCase):
         self.assertIn("customer", sales)
         self.assertNotIn("vendor", sales)
         self.assertEqual(sales["customer"]["customer_name"], "Frozen Customer")
+
+        # The journal cluster does the same, and adds the money ledger
+        # under its own key: payment_mode on a payment, receipt_mode on
+        # a receipt. Correction 26 moved Bank/Cash out of the party slot
+        # and two of these keys are all that record it.
+        payment = payment_body(self._payment(), self.org)
+        receipt = receipt_body(self._receipt(), self.org)
+        self.assertEqual(payment["vendor"]["vendor_name"], "Frozen Supplier")
+        self.assertEqual(payment["payment_mode"]["name"], "HDFC Bank")
+        self.assertNotIn("receipt_mode", payment)
+        self.assertEqual(receipt["customer"]["customer_name"], "Frozen Customer")
+        self.assertEqual(receipt["receipt_mode"]["name"], "HDFC Bank")
+        self.assertNotIn("payment_mode", receipt)
