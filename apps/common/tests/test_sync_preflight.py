@@ -31,8 +31,18 @@ SECTIONS = [
     ("vendor_bills.py", "vendor_bill_sync", "prepare_sync_data"),
     ("sales_bills.py", "sales_bill_sync", "prepare_sync_data"),
     ("expense_bills.py", "expense_bill_sync", "prepare_expense_sync_data"),
-    ("payment_bills.py", "payment_bill_sync", "payment_sync_payload"),
-    ("receipt_bills.py", "receipt_bill_sync", "prepare_receipt_sync_data"),
+    # The payment and receipt views are one-line wrappers over the shared
+    # journal body, so the ordering property lives there. Each feed names
+    # its own builder through ``sync_payload`` — the payment one wraps the
+    # raw builder to keep TCS out of the bank line.
+    ("journal_common.py", "sync_journal_bill", "feed.sync_payload"),
+]
+
+# Views whose whole body is a delegation: they must actually call the
+# shared one, or the row above is checking something they do not use.
+DELEGATES = [
+    ("payment_bills.py", "payment_bill_sync", "sync_journal_bill"),
+    ("receipt_bills.py", "receipt_bill_sync", "sync_journal_bill"),
 ]
 
 
@@ -45,8 +55,17 @@ def body_of(filename, func):
 
 
 class SyncPreflightTests(SimpleTestCase):
+    def test_the_thin_views_reach_the_shared_body(self):
+        for filename, func, shared in DELEGATES:
+            with self.subTest(func):
+                self.assertIn(
+                    shared, body_of(filename, func),
+                    f"{func} does not call {shared}, so the ordering checks "
+                    f"below are looking at code it never runs",
+                )
+
     def test_every_section_preflights_with_the_feeds_builder(self):
-        """All five, not just the two where it was noticed."""
+        """Every section, not just the two where it was noticed."""
         for filename, func, prepare in SECTIONS:
             body = body_of(filename, func)
             with self.subTest(func):

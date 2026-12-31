@@ -160,7 +160,8 @@ class PaymentTdsOrTcsTests(APITestCase):
             {"bill_id": str(self.bill.id)}, format="json",
         )
         self.assertEqual(response.status_code, 200, response.data)
-        with mock.patch.object(payment_bills, "_sync_data_to_xml", return_value="") as xml:
+        from apps.module.tally.views import journal_common
+        with mock.patch.object(journal_common, "_sync_data_to_xml", return_value="") as xml:
             self.client.get(reverse("tally:payment-vouchers-sync-list", args=[self.org.id]))
         posted = xml.call_args.args[0][0]
         self.assertEqual(posted["total_amount"], "3610.80")

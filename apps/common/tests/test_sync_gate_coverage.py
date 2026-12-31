@@ -62,19 +62,23 @@ class TallySyncGateCoverageTests(SimpleTestCase):
 
     def test_every_tally_bill_sync_consults_the_gate(self):
         from apps.module.tally.views import (
-            expense_bills, payment_bills, receipt_bills, sales_bills,
-            vendor_bills,
+            expense_bills, journal_common, payment_bills, receipt_bills,
+            sales_bills, vendor_bills,
         )
 
+        # The payment and receipt views are thin wrappers now: the gate
+        # belongs in the shared body, which is what stops a journal feed
+        # added later from skipping it.
+        shared_journal_sync = (journal_common, "sync_journal_bill")
         views = {
-            "vendor": (vendor_bills, "vendor_bill_sync"),
-            "expense": (expense_bills, "expense_bill_sync"),
-            "payment": (payment_bills, "payment_bill_sync"),
-            "receipt": (receipt_bills, "receipt_bill_sync"),
-            "sales": (sales_bills, "sales_bill_sync"),
+            "vendor": (vendor_bills, "vendor_bill_sync", None),
+            "expense": (expense_bills, "expense_bill_sync", None),
+            "payment": (payment_bills, "payment_bill_sync", shared_journal_sync),
+            "receipt": (receipt_bills, "receipt_bill_sync", shared_journal_sync),
+            "sales": (sales_bills, "sales_bill_sync", None),
         }
-        missing = [name for name, (mod, fn) in views.items()
-                   if not _calls_the_gate(mod, fn)]
+        missing = [name for name, (mod, fn, via) in views.items()
+                   if not _calls_the_gate(mod, fn, via)]
         self.assertEqual(missing, [], f"Tally sync views with no approval gate: {missing}")
 
 

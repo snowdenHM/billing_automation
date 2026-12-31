@@ -79,6 +79,8 @@ from apps.common.services.bill_analysis import analyze_bill_file, get_receipt_bi
 from apps.organizations.models import Organization
 from .journal_common import (
     JournalFeed,
+    journal_bills_sync_list,
+    sync_journal_bill,
     update_analyzed_journal_bill_data,
     learn_journal_party_default,
     update_analyzed_journal_products,
@@ -449,149 +451,8 @@ def get_structured_receipt_bill_data(analyzed_bill, organization):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated, HasOrgPermission])
 def receipt_bill_sync(request, org_id):
-    """Sync verified receipt bill with Tally"""
-    serializer = ReceiptBillSyncRequestSerializer(data=request.data)
-    if not serializer.is_valid():
-        return Response({
-            'error': 'Invalid Sync Request',
-            'message': 'The receipt bill sync request data is invalid. Please ensure the bill_id is provided and valid.',
-            'details': serializer.errors,
-            'error_code': 'INVALID_EXPENSE_SYNC_REQUEST'
-        }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
-
-    bill_id = serializer.validated_data['bill_id']
-    organization = get_organization_from_request(request, org_id)
-
-    try:
-        bill = TallyReceiptBill.objects.alive().get(id=bill_id, organization=organization)
-
-        blocked = approval_service.gate_sync(bill, organization)
-        if blocked:
-            message, code = blocked
-            return Response({
-                'error': 'Approval Required',
-                'message': message,
-                'error_code': code,
-            }, status=status.HTTP_409_CONFLICT)
-        analyzed_bill = TallyReceiptAnalyzedBill.objects.get(selected_bill=bill)
-    except (TallyReceiptBill.DoesNotExist, TallyReceiptAnalyzedBill.DoesNotExist):
-        return Response({
-            'error': 'Receipt Bill or Analysis Data Not Found',
-            'message': f'Receipt bill with ID {bill_id} or its analyzed data not found. Please ensure the receipt bill exists and has been analyzed.',
-            'error_code': 'EXPENSE_BILL_OR_ANALYSIS_NOT_FOUND'
-        }, status=status.HTTP_404_NOT_FOUND)
-
-    if bill.status != TallyReceiptBill.BillStatus.VERIFIED:
-        return Response({
-            'error': 'Receipt Bill Not Ready for Sync',
-            'message': f'Receipt bill must be in "Verified" status to sync with Tally. Current status: {bill.status}. Please verify the receipt bill first.',
-            'current_status': bill.status,
-            'required_status': 'Verified',
-            'error_code': 'EXPENSE_BILL_NOT_VERIFIED'
-        }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
-
-    # Receipt voucher needs a Customer ledger picked before it can be synced.
-    if analyzed_bill.customer is None:
-        return Response({
-            'error': 'Customer Not Selected',
-            'message': 'This receipt has no Customer ledger picked. Select one before syncing to Tally.',
-            'error_code': 'CUSTOMER_MISSING',
-        }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
-
-    # Receipt Mode (the actual Bank/Cash ledger) is required too — the
-    # sync XML posts its Bank/Cash entry using this ledger (Correction 26).
-    if analyzed_bill.receipt_mode is None:
-        return Response({
-            'error': 'Receipt Mode Not Selected',
-            'message': 'This receipt has no Receipt Mode (Bank/Cash) ledger picked. Select one before syncing to Tally.',
-            'error_code': 'RECEIPT_MODE_MISSING',
-        }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
-
-    # Master-sync check is advisory (see customer_bills.py note).
-    from .bill_sync_guard import find_pending_masters
-    pending_masters = find_pending_masters(analyzed_bill)
-
-    # Pre-flight the feed's own builder before anything is marked Synced.
-    #
-    # Two builders exist per voucher type and they do not validate the
-    # same things: this endpoint uses ``get_structured_receipt_bill_data`` while the
-    # ``sync_bills`` feed Tally actually collects uses ``prepare_receipt_sync_data``,
-    # and only the latter refuses an unbalanced voucher. So a voucher
-    # could be marked Synced here, show as Synced on screen for ever,
-    # and be silently dropped from every feed the TCP bridge read —
-    # the skip is logged server-side and says nothing to the operator.
-    # Observed on a payment and a receipt voucher whose debits and
-    # credits did not agree.
-    #
-    # Running it here changes no payload: it is the same function the
-    # feed calls, and its result is discarded. It only moves the
-    # refusal to the moment the person clicks Sync.
-    try:
-        prepare_receipt_sync_data(analyzed_bill, organization)
-    except ValueError as ve:
-        return Response({
-            'error': 'Voucher Cannot Be Posted',
-            'message': str(ve),
-            'error_code': 'SYNC_PAYLOAD_INVALID',
-        }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
-
-    try:
-        sync_data = get_structured_receipt_bill_data(analyzed_bill, organization)
-
-        # Reset sync flags on every fresh attempt so the Tally Sync Status
-        # modal doesn't show a stale error from the previous try.
-        bill.status = TallyReceiptBill.BillStatus.SYNCED
-        bill.tally_synced = False
-        bill.tally_sync_message = ""
-        bill.save(update_fields=['status', 'tally_synced', 'tally_sync_message'])
-
-        # Queued, not posted. The POSTED event is written later by Tally's
-        # own status callback, which is the only thing that knows.
-        record_activity(
-            bill, BillActivity.Action.SYNC_REQUESTED,
-            actor=request.user, summary="Sent to Tally",
-        )
-
-        tally_state = "confirmed" if bill.tally_synced else "pending_tally"
-
-        try:
-            sync_response = receipt_bill_sync_external_handler(sync_data, org_id, organization)
-            return Response({
-                "message": (
-                    "Receipt bill queued for Tally sync"
-                    if tally_state == "pending_tally"
-                    else "Receipt bill synced to Tally"
-                ),
-                "bill_id": str(bill_id),
-                "status": "Synced",
-                "tally_sync_status": tally_state,
-                "pending_masters": pending_masters,
-                "pending_masters_count": len(pending_masters),
-                "sync_data": sync_data,
-                "external_sync": sync_response
-            }, status=status.HTTP_200_OK)
-
-        except Exception as sync_error:
-            logger.warning(f"External receipt sync failed but bill status updated: {str(sync_error)}")
-            return Response({
-                "message": "Receipt bill queued for Tally sync (external handler failed)",
-                "bill_id": str(bill_id),
-                "status": "Synced",
-                "tally_sync_status": tally_state,
-                "pending_masters": pending_masters,
-                "pending_masters_count": len(pending_masters),
-                "sync_data": sync_data,
-                "external_sync_error": str(sync_error)
-            }, status=status.HTTP_200_OK)
-
-    except Exception as e:
-        logger.error(f"Receipt bill sync failed: {str(e)}")
-        return Response({
-            'error': 'Receipt Bill Sync Failed',
-            'message': 'The receipt bill sync process encountered an error. This could be due to Tally system connectivity issues or invalid receipt data. Please verify your data and try again.',
-            'details': str(e),
-            'error_code': 'EXPENSE_SYNC_FAILED'
-        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    """Mark the verified voucher as sent to Tally — see ``journal_common``."""
+    return sync_journal_bill(request, org_id, RECEIPT_FEED)
 
 
 def receipt_bill_sync_external_handler(sync_data, org_id, organization):
@@ -647,67 +508,8 @@ def receipt_bills_by_status(request, org_id):
 @api_view(['GET'])
 @permission_classes([OrganizationAPIKeyOrBearerToken])
 def receipt_bills_sync_list(request, org_id):
-    """Get all synced receipt bills with their products"""
-    organization = get_organization_from_request(request, org_id)
-
-    if not organization:
-        return Response(
-            {
-                'error': 'Organization Access Denied',
-                'message': f'Organization with ID {org_id} not found or you do not have access to it. Please check the organization ID and your API key permissions.',
-                'error_code': 'ORG_NOT_FOUND'
-            },
-            status=status.HTTP_404_NOT_FOUND
-        )
-
-    # Get all analyzed bills where the main bill status is "Synced" and tally_synced status is False
-    analyzed_bills = TallyReceiptAnalyzedBill.objects.filter(
-        organization=organization,
-        selected_bill__status=TallyReceiptBill.BillStatus.SYNCED,
-        selected_bill__tally_synced=False,
-        # Never hand a trashed bill to the Tally TCP bridge.
-        selected_bill__is_deleted=False,
-    ).select_related(
-        'selected_bill', 'customer', 'receipt_mode', 'igst_taxes', 'cgst_taxes', 'sgst_taxes'
-    ).prefetch_related(
-        'products__chart_of_accounts',
-        'consolidated_products__chart_of_accounts',
-        'gst_lines__ledger',
-    ).order_by('-created_at')[:SYNC_FEED_MAX_BILLS]
-
-    bills_data = []
-    skipped = []
-    for analyzed_bill in analyzed_bills:
-        try:
-            sync_data = prepare_receipt_sync_data(analyzed_bill, organization)
-        except ValueError as ve:
-            # Bill has a missing-COA balancing issue. Skip it — the FE
-            # detail page for that bill will surface the same error on
-            # its manual sync attempt.
-            skipped.append({"bill_no": analyzed_bill.bill_no, "reason": str(ve)})
-            logger.warning(
-                "Skipping receipt bill %s from sync-list: %s",
-                analyzed_bill.bill_no, ve,
-            )
-            continue
-        # Amounts are stored in the currency written on the document;
-        # Tally's connector only speaks INR. Convert here, at the edge,
-        # using the rate frozen on the bill rather than a fresh one —
-        # re-fetching would silently restate a voucher that has already
-        # been posted. Pure value substitution: no tag is added, removed
-        # or reordered, and an INR bill (rate 1) passes through untouched.
-        convert_sync_payload_to_inr(sync_data["data"], analyzed_bill.exchange_rate)
-        bills_data.append(sync_data["data"])
-    if skipped:
-        logger.info("Receipt sync-list skipped %d bill(s): %s", len(skipped), skipped)
-
-    # Tally TCP/TDL consumes XML natively (see customer_bills.py for the
-    # reasoning). Receipt voucher payload has the SAME shape as journal
-    # voucher — only ``voucher_type`` value differs ("Receipt" instead
-    # of "Journal"), so the downstream TCP just needs a Receipt-voucher
-    # handler routing the same ``<ledgers>`` collection.
-    xml_payload = _sync_data_to_xml(bills_data)
-    return HttpResponse(xml_payload, content_type='application/xml; charset=utf-8')
+    """The XML feed the Tally bridge collects — see ``journal_common``."""
+    return journal_bills_sync_list(request, org_id, RECEIPT_FEED)
 
 
 
@@ -769,4 +571,6 @@ RECEIPT_FEED = JournalFeed(
     line_ledger_type="SALES",
     has_reverse_charge=False,
     gst_line_model=TallyReceiptGstLine,
+    sync_request_serializer=ReceiptBillSyncRequestSerializer,
+    sync_payload=lambda *a: prepare_receipt_sync_data(*a),
 )
