@@ -120,6 +120,16 @@ class JournalFeed:
     ownership_field: str = "to"
     #: The category a line falls back to when the AI gave none.
     category_default: str = ""
+    #: The rate table's slot a line ledger typed by NAME resolves
+    #: through. Purchase-side groups for a payment, the sales groups for
+    #: a receipt, the ad-hoc groups for a journal — picking the wrong one
+    #: is how a journal line ledger landed in the purchase group.
+    line_ledger_type: str = "COA"
+    #: Whether the model carries ``is_reverse_charge``. RCM is a
+    #: purchase-side mechanism, so the receipt model has no such column.
+    has_reverse_charge: bool = True
+    #: The per-rate GST line model.
+    gst_line_model: Any = None
 
 
 def _org_denied(org_id):
@@ -1562,3 +1572,654 @@ def process_journal_analysis_data(bill, json_data, organization, feed):
             f"Error processing {kind} analysis data: "
             f"{type(e).__name__}: {e}"
         ) from e
+
+
+def learn_journal_party_default(analyzed_bill, organization, feed):
+    """Remember which ledger this party's vouchers post to.
+
+    Keyed on the party column — never the Bank/Cash ledger, which would
+    pollute every voucher banked there. Only an unambiguous voucher
+    teaches, and only the ledger half: these vouchers have no inventory,
+    so a stock item an invoice taught for the same party is left alone.
+    See ``apps/common/services/party_defaults.py``.
+    """
+    from apps.common.services.party_defaults import remember_party_ledger_only
+    try:
+        party = getattr(analyzed_bill, feed.party_attr, None)
+        if party is None:
+            return
+        remember_party_ledger_only(
+            organization=organization, party=party,
+            products=list(analyzed_bill.products.all()),
+        )
+    except Exception as exc:
+        logger.warning("Party-default learning skipped (%s)", exc)
+
+
+def update_analyzed_journal_products(analyzed_bill, items, organization, feed):
+    """Update the voucher's lines from the verify screen's payload.
+
+    A line with a matching ``item_id`` is updated in place; the rest
+    are created, and anything the payload no longer carries is
+    deleted. Refuses the whole save if the voucher does not balance.
+    """
+    from django.core.exceptions import ValidationError as DjangoValidationError
+
+    from apps.common.converters import to_decimal as _to_decimal
+    from .helpers import find_or_create_tally_tax_ledger
+    from ..models import Ledger
+
+    party_attr = feed.party_attr
+    party_amount = getattr(analyzed_bill, f"{party_attr}_amount", None)
+    party_side = getattr(analyzed_bill, f"{party_attr}_debit_or_credit", None)
+
+    # Validate debit/credit balance before processing - including all components
+    total_debit = 0
+    total_credit = 0
+
+    # Calculate debit/credit from payment items
+    for item_data in items:
+        amount = float(_to_decimal(item_data.get('amount', 0)))
+        debit_or_credit = item_data.get('debit_or_credit', '').lower()
+
+        if debit_or_credit == 'debit':
+            total_debit += amount
+        elif debit_or_credit == 'credit':
+            total_credit += amount
+
+    # Add tax amounts to debit/credit totals
+    if analyzed_bill.igst and analyzed_bill.igst > 0:
+        if analyzed_bill.igst_debit_or_credit == 'debit':
+            total_debit += float(analyzed_bill.igst)
+        elif analyzed_bill.igst_debit_or_credit == 'credit':
+            total_credit += float(analyzed_bill.igst)
+
+    if analyzed_bill.cgst and analyzed_bill.cgst > 0:
+        if analyzed_bill.cgst_debit_or_credit == 'debit':
+            total_debit += float(analyzed_bill.cgst)
+        elif analyzed_bill.cgst_debit_or_credit == 'credit':
+            total_credit += float(analyzed_bill.cgst)
+
+    if analyzed_bill.sgst and analyzed_bill.sgst > 0:
+        if analyzed_bill.sgst_debit_or_credit == 'debit':
+            total_debit += float(analyzed_bill.sgst)
+        elif analyzed_bill.sgst_debit_or_credit == 'credit':
+            total_credit += float(analyzed_bill.sgst)
+
+    # Add TDS amounts to debit/credit totals
+    if analyzed_bill.tds and analyzed_bill.tds > 0:
+        if analyzed_bill.tds_debit_or_credit == 'debit':
+            total_debit += float(analyzed_bill.tds)
+        elif analyzed_bill.tds_debit_or_credit == 'credit':
+            total_credit += float(analyzed_bill.tds)
+
+    # Add the party row to debit/credit totals
+    if party_amount and party_amount > 0:
+        if party_side == 'debit':
+            total_debit += float(party_amount)
+        elif party_side == 'credit':
+            total_credit += float(party_amount)
+
+    # Include other_adjustment + round_off (mirror expense fix).
+    if analyzed_bill.other_adjustment and analyzed_bill.other_adjustment != 0:
+        amt = abs(float(analyzed_bill.other_adjustment))
+        if analyzed_bill.other_adjustment_debit_or_credit == 'debit':
+            total_debit += amt
+        elif analyzed_bill.other_adjustment_debit_or_credit == 'credit':
+            total_credit += amt
+
+    if analyzed_bill.round_off and analyzed_bill.round_off != 0:
+        amt = abs(float(analyzed_bill.round_off))
+        if analyzed_bill.round_off_debit_or_credit == 'debit':
+            total_debit += amt
+        elif analyzed_bill.round_off_debit_or_credit == 'credit':
+            total_credit += amt
+
+    # Reverse charge adds, for every input GST row, a matching credit
+    # against the RCM payable ledger. Those rows are derived rather than
+    # entered, so they are not in ``expense_items`` and not in the
+    # bill-level rollup above — but they are real postings, and a check
+    # that cannot see them demands the party be credited the GROSS
+    # amount. Under RCM the supplier is owed only the base: the tax is
+    # self-assessed, Dr input and Cr liability, netting to zero.
+    #
+    # Computed from the input figures rather than read back from the
+    # rows, so this holds whether or not the mirror rows have been
+    # written yet this request.
+    if getattr(analyzed_bill, 'is_reverse_charge', False):
+        total_credit += (
+            float(analyzed_bill.igst or 0)
+            + float(analyzed_bill.cgst or 0)
+            + float(analyzed_bill.sgst or 0)
+        )
+
+    # Check if debit and credit amounts are equal (including all components)
+    # (allowing for small rounding differences)
+    if abs(total_debit - total_credit) > 0.01:
+        raise Exception(
+            f"Total Debit and Credit amounts must be equal across all components. "
+            f"Total Debit: {total_debit}, Total Credit: {total_credit}, "
+            f"Difference: {abs(total_debit - total_credit)}. "
+            f"This includes the voucher lines, taxes (IGST/CGST/SGST/TDS), "
+            f"the party row, other adjustment and round off."
+        )
+
+    # Get existing products mapped by their ID
+    existing_products = {str(p.id): p for p in analyzed_bill.products.all()}
+    updated_product_ids = set()
+
+    for item_data in items:
+        item_id = item_data.get('item_id')  # Check for item_id in payload
+
+        if item_id and str(item_id) in existing_products:
+            # Update existing product
+            product = existing_products[str(item_id)]
+            updated_product_ids.add(str(item_id))
+        else:
+            # Create new product if item_id is missing or doesn't match existing
+            product = feed.product_model(
+                organization=organization,
+                **{feed.fk_name: analyzed_bill},
+            )
+
+        # Update product fields
+        if 'item_details' in item_data:
+            product.item_details = item_data['item_details']
+        if 'amount' in item_data:
+            product.amount = _to_decimal(item_data['amount'])
+        if 'debit_or_credit' in item_data:
+            product.debit_or_credit = item_data['debit_or_credit']
+
+        # Handle chart of accounts ledger — UUID first, name fallback.
+        # BE guard is now case-insensitive; a "no coa ledger" round-trip
+        # no longer spawns a bogus ledger.
+        coa_id = item_data.get('chart_of_accounts_id')
+        coa_raw = item_data.get('chart_of_accounts')
+        coa_ledger = None
+        if coa_id:
+            try:
+                coa_ledger = Ledger.objects.get(id=coa_id, organization=organization)
+            except (Ledger.DoesNotExist, ValueError, DjangoValidationError):
+                coa_ledger = None
+        if coa_ledger is None and coa_raw and not is_blank_ledger(coa_raw):
+            try:
+                coa_ledger = Ledger.objects.get(id=str(coa_raw).strip(), organization=organization)
+            except (Ledger.DoesNotExist, ValueError, DjangoValidationError):
+                coa_ledger = find_or_create_tally_tax_ledger(
+                    str(coa_raw).strip(), feed.line_ledger_type, organization,
+                )
+        if coa_ledger is not None:
+            product.chart_of_accounts = coa_ledger
+        elif coa_id is None and is_blank_ledger(coa_raw):
+            product.chart_of_accounts = None
+
+        product.save()
+
+    # Delete removed products in BOTH modes. Previously gated on
+    # `consolidate=False` so a user in consolidate mode could remove rows
+    # from the individual list but the DB kept them — reload showed stale
+    # rows. Consolidate view now derives from `consolidated_products`, not
+    # the individual list, so pruning here is safe.
+    # Safety: in consolidate mode the FE may hold aggregated rows in
+    # its line state; saving in that state used to wipe every real
+    # individual product because none of the fake-ids matched.
+    is_consolidate_view_only = (
+        getattr(analyzed_bill, 'consolidate', False)
+        and existing_products
+        and not (updated_product_ids & set(existing_products.keys()))
+    )
+    if is_consolidate_view_only:
+        logger.info(
+            "Skipping individual-product delete on %s bill %s — payload "
+            "appears to be from the consolidated view (no incoming id matches).",
+            feed.kind, analyzed_bill.id,
+        )
+        products_to_delete = []
+    else:
+        products_to_delete = [
+            product for existing_id, product in existing_products.items()
+            if existing_id not in updated_product_ids
+        ]
+    deletion_count = len(products_to_delete)
+    if products_to_delete:
+        for product in products_to_delete:
+            logger.info(
+                "Deleting %s product %s: %s",
+                feed.kind, product.id, product.item_details or 'Unknown',
+            )
+            product.delete()
+        # A line change invalidates the consolidated aggregation — wipe it
+        # so the next reload does not surface stale consolidated rows.
+        stale_consolidated = feed.consolidated_model.objects.filter(
+            **{feed.fk_name: analyzed_bill},
+        )
+        if stale_consolidated.exists():
+            stale_count = stale_consolidated.count()
+            stale_consolidated.delete()
+            logger.info(
+                f"Wiped {stale_count} stale consolidated rows after line change"
+            )
+    
+    logger.info(
+        "%s product update summary: %s updated, %s created, %s deleted "
+        "(consolidate mode: %s)",
+        feed.label, len(updated_product_ids),
+        len(items or []) - len(updated_product_ids), deletion_count,
+        getattr(analyzed_bill, 'consolidate', False),
+    )
+
+    learn_journal_party_default(analyzed_bill, organization, feed)
+
+
+def update_analyzed_journal_bill_data(analyzed_bill, analyzed_data, organization, feed):
+    """Write the verify screen's corrections onto the analysed voucher."""
+    from decimal import Decimal
+
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    from django.db import transaction
+
+    from apps.common.converters import to_decimal as _to_decimal
+    from apps.common.utils import parse_bill_date
+    from .helpers import (
+        find_or_create_tally_tax_ledger, find_or_create_tally_vendor_ledger,
+    )
+    from ..models import Ledger
+    from ..reverse_charge import (
+        RCM_RATE_MARKER, rcm_choices_from_payload, sync_rcm_lines,
+    )
+
+    if not analyzed_data:
+        return analyzed_bill
+
+    analysed_model = feed.analysed_model
+    if not isinstance(analyzed_bill, analysed_model):
+        logger.error("Expected %s, got %s", analysed_model.__name__, type(analyzed_bill))
+        raise ValueError(f"Invalid analyzed_bill type: {type(analyzed_bill)}")
+
+    party_attr = feed.party_attr
+    mode_attr = feed.mode_attr
+    gst_line_model = feed.gst_line_model
+    _by_bill = {feed.fk_name: analyzed_bill}
+
+    with transaction.atomic():
+        # The party on the other side of the money — picked from a
+        # dropdown, so the UUID is authoritative. Not the Bank/Cash
+        # ledger: that is the mode field below (Correction 26). Falls
+        # back to a name lookup only for the legacy payload shape.
+        party_id = analyzed_data.get(f'{party_attr}_id') or analyzed_data.get(party_attr)
+        if party_id:
+            try:
+                setattr(analyzed_bill, party_attr, Ledger.objects.get(
+                    id=party_id, organization=organization,
+                ))
+            except (Ledger.DoesNotExist, ValueError, DjangoValidationError):
+                logger.warning(
+                    "%s verify: submitted %s_id %s not found in org %s",
+                    feed.label, party_attr, party_id, organization.id,
+                )
+        elif analyzed_data.get('name'):
+            party_name = analyzed_data.get('name')
+            if party_name and party_name != "No Ledger":
+                party = find_or_create_tally_vendor_ledger(
+                    party_name, {}, organization,
+                    default_parent_name=None, create_default_parent=False,
+                )
+                if party:
+                    setattr(analyzed_bill, party_attr, party)
+
+        # The Bank/Cash ledger the money actually moves through
+        # (Correction 26). The dropdown is scoped on the frontend, but
+        # any org ledger is accepted here — the FE-picked UUID is
+        # trusted, same as the party above.
+        if f'{mode_attr}_id' in analyzed_data:
+            mode_id = analyzed_data.get(f'{mode_attr}_id')
+            if mode_id:
+                try:
+                    setattr(analyzed_bill, mode_attr, Ledger.objects.get(
+                        id=mode_id, organization=organization,
+                    ))
+                except (Ledger.DoesNotExist, ValueError, DjangoValidationError):
+                    logger.warning(
+                        "%s verify: submitted %s_id %s not found in org %s",
+                        feed.label, mode_attr, mode_id, organization.id,
+                    )
+            else:
+                setattr(analyzed_bill, mode_attr, None)
+
+        if f'{party_attr}_debit_or_credit' in analyzed_data:
+            setattr(analyzed_bill, f'{party_attr}_debit_or_credit',
+                    analyzed_data[f'{party_attr}_debit_or_credit'])
+
+        if f'{party_attr}_amount' in analyzed_data:
+            setattr(analyzed_bill, f'{party_attr}_amount',
+                    _to_decimal(analyzed_data[f'{party_attr}_amount']))
+
+        # Update bill details - handle flattened structure
+        if 'voucher' in analyzed_data:
+            analyzed_bill.voucher = analyzed_data['voucher']
+        if 'bill_no' in analyzed_data:
+            analyzed_bill.bill_no = analyzed_data['bill_no']
+        if 'bill_date' in analyzed_data:
+            # Parse date string (format: "31-12-2023")
+            bill_date = parse_bill_date(analyzed_data['bill_date'])
+            if bill_date:
+                analyzed_bill.bill_date = bill_date
+        # Correction 2: the date Tally posts the voucher under, saved
+        # beside the date printed on the document.
+        if 'voucher_date' in analyzed_data:
+            voucher_date = parse_bill_date(analyzed_data['voucher_date'])
+            if voucher_date:
+                analyzed_bill.voucher_date = voucher_date
+        if 'due_date' in analyzed_data:
+            # Empty string / null = explicit clear from the FE.
+            raw_due = analyzed_data['due_date']
+            if raw_due in (None, ''):
+                analyzed_bill.due_date = None
+            else:
+                due_date = parse_bill_date(raw_due)
+                if due_date:
+                    analyzed_bill.due_date = due_date
+        if 'total' in analyzed_data:
+            analyzed_bill.total = _to_decimal(analyzed_data['total'])
+
+        # Line amounts that already hold their GST.
+        #
+        # Analysis sets this from what the document says; verify has to
+        # accept it too, or the operator can see the reading is wrong
+        # and has no way to save the correction — which is the same as
+        # not having the field. The purchase and sales vouchers have
+        # worked this way since migration 0046.
+        if 'lines_include_gst' in analyzed_data:
+            analyzed_bill.lines_include_gst = bool(
+                analyzed_data['lines_include_gst']
+            )
+
+        # Update tax information — unified 6-block loop.
+        # Each block: (payload key, amount field, FK field, tax_type,
+        #              debit/credit field). Zero amount clears the FK so a
+        #              re-verify with a cleared row does not keep the stale
+        #              ledger + trip the master-sync guard.
+        taxes_data = analyzed_data.get('taxes', {})
+        if taxes_data:
+            _TAX_BLOCKS = (
+                ('igst', 'igst', 'igst_taxes', 'IGST', 'igst_debit_or_credit'),
+                ('cgst', 'cgst', 'cgst_taxes', 'CGST', 'cgst_debit_or_credit'),
+                ('sgst', 'sgst', 'sgst_taxes', 'SGST', 'sgst_debit_or_credit'),
+                ('tds', 'tds', 'tds_taxes', 'TDS', 'tds_debit_or_credit'),
+                ('other_adjustment', 'other_adjustment', 'other_adjustment_taxes',
+                 'OTHER', 'other_adjustment_debit_or_credit'),
+                ('round_off', 'round_off', 'round_off_taxes',
+                 'ROUND_OFF', 'round_off_debit_or_credit'),
+            )
+            for key, amount_field, fk_field, tax_type, dc_field in _TAX_BLOCKS:
+                block = taxes_data.get(key) or {}
+                if not isinstance(block, dict):
+                    continue
+                if 'amount' in block:
+                    setattr(analyzed_bill, amount_field, _to_decimal(block['amount']))
+                # Always resolve the ledger — user may pick a new ledger
+                # while amount is temporarily 0 during edit.
+                if 'ledger' in block or 'ledger_id' in block:
+                    ledger = resolve_journal_tax_ledger(block, tax_type, organization)
+                    if ledger is not None:
+                        setattr(analyzed_bill, fk_field, ledger)
+                    elif is_blank_ledger(block.get('ledger')) and not block.get('ledger_id'):
+                        setattr(analyzed_bill, fk_field, None)
+                if dc_field in ('igst_debit_or_credit', 'cgst_debit_or_credit',
+                                'sgst_debit_or_credit', 'tds_debit_or_credit',
+                                'other_adjustment_debit_or_credit',
+                                'round_off_debit_or_credit') and 'debit_or_credit' in block:
+                    setattr(analyzed_bill, dc_field, block['debit_or_credit'])
+                # Final-state rule: null the FK when amount is 0/empty so
+                # the sync payload doesn't emit a ghost ledger row.
+                final_amt = getattr(analyzed_bill, amount_field, None)
+                if not final_amt or final_amt == 0:
+                    setattr(analyzed_bill, fk_field, None)
+
+            tds_block = taxes_data.get('tds')
+            if (feed.has_tcs and isinstance(tds_block, dict)
+                    and tds_block.get('type') in ("TDS", "TCS")):
+                analyzed_bill.tds_tcs_type = tds_block['type']
+                analyzed_bill.tcs_rate = (
+                    _to_decimal(tds_block.get('rate'))
+                    if tds_block['type'] == "TCS" else None
+                )
+
+        # Reverse charge is a property of the bill, not of any one tax
+        # line. Only honoured when the key is present, so a client that
+        # does not know about it cannot switch it off by omission. RCM is
+        # a purchase-side mechanism and the receipt model has no such
+        # column, hence the feed flag.
+        if feed.has_reverse_charge:
+            if 'is_reverse_charge' in analyzed_data:
+                analyzed_bill.is_reverse_charge = bool(
+                    analyzed_data.get('is_reverse_charge'))
+            if 'input_not_eligible' in analyzed_data:
+                analyzed_bill.input_not_eligible = bool(
+                    analyzed_data.get('input_not_eligible'))
+
+        # ------------------------------------------------------------------
+        # Multi-rate GST lines — replaces the single bill-level CGST/SGST/IGST
+        # values. The frontend now sends ``analyzed_data.gst_lines`` as an
+        # array; we wipe + recreate so the UI is authoritative. Each row
+        # becomes a ``<ledger>`` entry in the sync XML.
+        #
+        # The legacy bill-level cgst/sgst/igst fields ARE still updated
+        # below as a rollup sum so the deprecated readers keep working for
+        # one release. They'll be dropped in a follow-up migration.
+        # ------------------------------------------------------------------
+        gst_lines_payload = analyzed_data.get('gst_lines')
+        if isinstance(gst_lines_payload, list):
+            # Wipe existing rows (the array is the source of truth).
+            gst_line_model.objects.filter(**_by_bill).delete()
+
+            for entry in gst_lines_payload:
+                if not isinstance(entry, dict):
+                    continue
+                # Liability rows are derived, not entered. The UI shows
+                # them and so sends them back; recreating them here
+                # would turn each into an input line and double the
+                # credit on the next pass.
+                if (feed.has_reverse_charge
+                        and str(entry.get('rate') or '').startswith(RCM_RATE_MARKER)):
+                    continue
+                amount = _to_decimal(entry.get('amount'))
+                tax_type = (entry.get('tax_type') or '').upper().strip()
+                if amount <= 0 or tax_type not in ('CGST', 'SGST', 'IGST'):
+                    continue
+                # Resolve the ledger FK from either an explicit ID or
+                # a name (the name path mirrors the existing tax-ledger
+                # helpers used above for CGST/SGST/IGST).
+                ledger = None
+                ledger_id = entry.get('ledger')
+                if ledger_id and not isinstance(ledger_id, (dict, list)):
+                    # ID-shaped — try a direct lookup first.
+                    try:
+                        ledger = Ledger.objects.get(
+                            id=ledger_id, organization=organization,
+                        )
+                    except (Ledger.DoesNotExist, ValueError, DjangoValidationError):
+                        # Fallback: treat the value as a name.
+                        ledger = find_or_create_tally_tax_ledger(
+                            str(ledger_id), tax_type, organization,
+                        )
+                dc = (entry.get('debit_or_credit') or feed.line_side).lower().strip()
+                if dc not in ('debit', 'credit'):
+                    dc = feed.line_side
+
+                gst_line_model.objects.create(
+                    organization=organization,
+                    rate=(entry.get('rate') or '').strip(),
+                    tax_type=tax_type,
+                    amount=amount,
+                    ledger=ledger,
+                    debit_or_credit=dc,
+                    **_by_bill,
+                )
+
+            # Roll up the gst_lines into the deprecated bill-level
+            # cgst/sgst/igst fields so legacy code paths still see a
+            # consistent value during the transition window.
+            gst_lines_qs = gst_line_model.objects.filter(**_by_bill)
+            sums = {'CGST': Decimal('0'), 'SGST': Decimal('0'), 'IGST': Decimal('0')}
+            ledgers_by_type = {'CGST': None, 'SGST': None, 'IGST': None}
+            for line in gst_lines_qs:
+                sums[line.tax_type] += line.amount or Decimal('0')
+                # Stash the *first* ledger per tax_type so legacy single-FK
+                # readers get a sensible value (the new XML emitter doesn't
+                # use this — it iterates gst_lines directly).
+                if not ledgers_by_type[line.tax_type] and line.ledger_id:
+                    ledgers_by_type[line.tax_type] = line.ledger
+            analyzed_bill.cgst = sums['CGST']
+            analyzed_bill.sgst = sums['SGST']
+            analyzed_bill.igst = sums['IGST']
+            if ledgers_by_type['CGST']:
+                analyzed_bill.cgst_taxes = ledgers_by_type['CGST']
+            if ledgers_by_type['SGST']:
+                analyzed_bill.sgst_taxes = ledgers_by_type['SGST']
+            if ledgers_by_type['IGST']:
+                analyzed_bill.igst_taxes = ledgers_by_type['IGST']
+
+        # Reverse charge, after any rollup above so the bill-level totals
+        # count the input side once rather than twice. Run even when the
+        # save omits ``gst_lines`` — it reads the stored rows, so the flag
+        # and the liability rows cannot drift apart.
+        if feed.has_reverse_charge:
+            sync_rcm_lines(
+                analyzed_bill, organization,
+                chosen=rcm_choices_from_payload(gst_lines_payload, organization),
+            )
+
+        # Determine GST type — bill-level first, gst_lines fallback.
+        _bill_igst = analyzed_bill.igst or 0
+        _bill_cgst = analyzed_bill.cgst or 0
+        _bill_sgst = analyzed_bill.sgst or 0
+        if _bill_igst > 0:
+            analyzed_bill.gst_type = analysed_model.GSTType.IGST
+        elif _bill_cgst > 0 or _bill_sgst > 0:
+            analyzed_bill.gst_type = analysed_model.GSTType.CGST_SGST
+        else:
+            try:
+                _lines = gst_line_model.objects.filter(**_by_bill)
+                _line_igst = sum((ln.amount or Decimal('0')) for ln in _lines if ln.tax_type == 'IGST')
+                _line_cgst = sum((ln.amount or Decimal('0')) for ln in _lines if ln.tax_type == 'CGST')
+                _line_sgst = sum((ln.amount or Decimal('0')) for ln in _lines if ln.tax_type == 'SGST')
+            except Exception:
+                _line_igst = _line_cgst = _line_sgst = Decimal('0')
+            if _line_igst > 0:
+                analyzed_bill.gst_type = analysed_model.GSTType.IGST
+            elif _line_cgst > 0 or _line_sgst > 0:
+                analyzed_bill.gst_type = analysed_model.GSTType.CGST_SGST
+            else:
+                analyzed_bill.gst_type = analysed_model.GSTType.UNKNOWN
+
+        # Save the analyzed bill
+        analyzed_bill.save(skip_validation=True)
+
+        # Handle consolidation flag first to determine which data to process
+        consolidate_flag = analyzed_data.get('consolidate', False)
+        if consolidate_flag != getattr(analyzed_bill, 'consolidate', False):
+            analyzed_bill.consolidate = consolidate_flag
+            analyzed_bill.save()
+
+        if consolidate_flag:
+            # CONSOLIDATED MODE: Handle consolidate_prod array
+            logger.info("Processing in consolidated products mode")
+            consolidate_prod_array = analyzed_data.get('consolidate_prod', [])
+            
+            if consolidate_prod_array:
+                try:
+                    # Clear existing consolidated products to prevent duplicates
+                    existing_consolidated = feed.consolidated_model.objects.filter(**_by_bill)
+                    if existing_consolidated.exists():
+                        existing_count = existing_consolidated.count()
+                        existing_consolidated.delete()
+                        logger.info(f"Deleted {existing_count} existing consolidated products before creating new ones")
+
+                    # Create new consolidated products from payload
+                    for idx, consolidated_data in enumerate(consolidate_prod_array):
+                        
+                        # Find chart of accounts ledger — UUID first, name fallback.
+                        chart_ledger = None
+                        chart_id = consolidated_data.get('chart_of_accounts_id')
+                        chart_raw = consolidated_data.get('chart_of_accounts')
+                        if chart_id:
+                            try:
+                                chart_ledger = Ledger.objects.filter(
+                                    id=chart_id, organization=organization,
+                                ).first()
+                            except (ValueError, DjangoValidationError):
+                                chart_ledger = None
+                        if chart_ledger is None and chart_raw and not is_blank_ledger(chart_raw):
+                            try:
+                                chart_ledger = Ledger.objects.filter(
+                                    id=str(chart_raw).strip(), organization=organization,
+                                ).first()
+                            except (ValueError, DjangoValidationError):
+                                chart_ledger = None
+                            if chart_ledger is None:
+                                chart_ledger = Ledger.objects.filter(
+                                    name=str(chart_raw).strip(),
+                                    organization=organization,
+                                ).first()
+
+                        # Create new consolidated product
+                        feed.consolidated_model.objects.create(
+                            organization=organization,
+                            item_details=consolidated_data.get(
+                                'item_details',
+                                f'Consolidated {feed.kind} from verification'),
+                            amount=_to_decimal(consolidated_data.get('amount', 0)),
+                            debit_or_credit=consolidated_data.get(
+                                'debit_or_credit', feed.line_side),
+                            chart_of_accounts=chart_ledger,
+                            original_entries_count=consolidated_data.get(
+                                'original_entries_count', 1),
+                            consolidation_notes='Created from frontend verification',
+                            **_by_bill,
+                        )
+
+
+                    # ✅ CRITICAL: Keep individual products intact for layout switching support
+                    # Individual products are NEVER deleted in consolidation mode
+                    existing_individual_products = analyzed_bill.products.all()
+                    if existing_individual_products.exists():
+                        logger.info(f"✅ PRESERVED {existing_individual_products.count()} individual products (layout switching support)")
+                        logger.info("✅ Users can switch between individual and consolidated view")
+                    else:
+                        logger.warning("No individual products found to preserve")
+                        
+                except Exception as consolidate_error:
+                    # The old rows were deleted a few lines up. Swallowing
+                    # the failure committed that delete with nothing to
+                    # replace it: the operator was told the voucher saved
+                    # and reopened it with every line ledger blank. The
+                    # whole verify is one transaction, so raising here
+                    # rolls the delete back and the save fails visibly.
+                    logger.error(f"Error processing consolidate_prod array: {consolidate_error}")
+                    raise
+                    
+            else:
+                logger.warning("Consolidate=true but no consolidate_prod array found in payload")
+                # Keep individual products intact even if consolidate_prod is missing
+                existing_individual_products = analyzed_bill.products.all()
+                if existing_individual_products.exists():
+                    logger.info(f"✅ PRESERVED {existing_individual_products.count()} individual products (no consolidate_prod in payload)")
+                
+        else:
+            # INDIVIDUAL PRODUCTS MODE
+            logger.info("Processing in individual products mode")
+            items = analyzed_data.get(feed.items_key, [])
+
+            if items:
+                update_analyzed_journal_products(
+                    analyzed_bill, items, organization, feed,
+                )
+
+                # Keep any existing consolidated products for layout switching support
+                existing_consolidated_products = analyzed_bill.consolidated_products.all()
+                if existing_consolidated_products.exists():
+                    logger.info(f"✅ PRESERVED {existing_consolidated_products.count()} consolidated products (layout switching support)")
+                    # Consolidated products are preserved for layout flexibility
+
+        return analyzed_bill
