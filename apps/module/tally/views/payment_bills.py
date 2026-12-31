@@ -62,6 +62,10 @@ from apps.common.services.bill_analysis import analyze_bill_file, get_expense_bi
 from apps.organizations.models import Organization
 from .journal_common import (
     JournalFeed,
+    classify_money_mode,
+    extract_journal_lines_from_properties,
+    journal_bill_analyze,
+    resolve_journal_tax_ledger,
     structured_journal_bill_data,
     journal_sync_external_handler,
     sync_journal_bill_external,
@@ -119,29 +123,8 @@ _BLANK_LEDGER_SENTINELS = frozenset({
 
 
 def _classify_payment_mode(ledger):
-    """Return the plain-terms payment-mode category for a picked ledger.
-
-    Payment vouchers only care about Bank vs Cash at the abstract level
-    (the specific ledger is inside ``<ledgers>``). Derived from the
-    ledger's parent-group name:
-      * parent contains ``bank``          → ``"Bank"``
-      * parent contains ``cash``          → ``"Cash"``
-      * anything else / no parent / null  → raw parent name, or ``""``
-    """
-    if ledger is None:
-        return ""
-    parent = getattr(ledger, 'parent', None)
-    if parent is None:
-        return ""
-    # ``ParentLedger`` stores the group name on its own ``.parent`` attr
-    # (yes, awkward naming). Fall back to str() for any other shape.
-    parent_name = getattr(parent, 'parent', None) or str(parent)
-    lowered = (parent_name or "").lower()
-    if 'bank' in lowered:
-        return "Bank"
-    if 'cash' in lowered:
-        return "Cash"
-    return parent_name or ""
+    """Bank/Cash category for the money ledger — see ``journal_common``."""
+    return classify_money_mode(ledger)
 
 
 def _is_blank_payment_ledger(value):
@@ -149,33 +132,8 @@ def _is_blank_payment_ledger(value):
 
 
 def _resolve_payment_tax_ledger(entry, tax_type, organization):
-    """UUID-first ledger resolve for Payment vouchers.
-
-    Order:
-      1. explicit ``ledger_id`` UUID (FE dropdown value)
-      2. ``ledger`` string that parses as an existing UUID
-      3. ``ledger`` string treated as a name (case-insensitive sentinel skip)
-
-    Returns None when the slot should be cleared (blank sentinel) or when
-    the identifier does not resolve.
-    """
-    if not isinstance(entry, dict):
-        return None
-    ledger_id = entry.get("ledger_id")
-    if ledger_id:
-        try:
-            return Ledger.objects.get(id=ledger_id, organization=organization)
-        except (Ledger.DoesNotExist, ValueError, DjangoValidationError):
-            pass
-    raw = entry.get("ledger")
-    if _is_blank_payment_ledger(raw):
-        return None
-    # Try UUID first if the string parses.
-    try:
-        return Ledger.objects.get(id=str(raw).strip(), organization=organization)
-    except (Ledger.DoesNotExist, ValueError, DjangoValidationError):
-        pass
-    return find_or_create_payment_tax_ledger(str(raw).strip(), tax_type, organization)
+    """UUID-first ledger resolve — see ``journal_common``."""
+    return resolve_journal_tax_ledger(entry, tax_type, organization)
 
 
 def check_duplicate_tally_payment_bill(bill, organization):
@@ -636,29 +594,8 @@ def process_payment_analysis_data(bill, json_data, organization):
 
 
 def extract_payments_from_properties(json_data):
-    """Safely extract line items from the schema-shaped ("properties") format.
-
-    The prompt nests them under ``expenses``; ``payments`` is checked only
-    so an older stored payload still parses.
-    """
-    try:
-        payments_data = safe_get_nested(json_data, ["properties", "expenses", "items"], [])
-        if not payments_data:
-            payments_data = safe_get_nested(json_data, ["properties", "payments", "items"], [])
-        if isinstance(payments_data, list):
-            extracted_payments = []
-            for payment in payments_data:
-                if isinstance(payment, dict):
-                    extracted_payment = {
-                        "description": safe_get_nested(payment, ["description", "const"], ""),
-                        "category": safe_get_nested(payment, ["category", "const"], ""),
-                        "amount": safe_get_nested(payment, ["amount", "const"], 0)
-                    }
-                    extracted_payments.append(extracted_payment)
-            return extracted_payments
-        return []
-    except Exception:
-        return []
+    """Line items out of the schema-shaped payload."""
+    return extract_journal_lines_from_properties(json_data, alt_key="payments")
 
 
 def find_appropriate_payment_tax_ledger(organization, igst_val, cgst_val, sgst_val,
@@ -777,119 +714,8 @@ def payment_bill_processing_status(request, org_id, bill_id):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated, HasOrgPermission])
 def payment_bill_analyze(request, org_id):
-    """Analyze payment bill using OpenAI"""
-    serializer = PaymentBillAnalysisRequestSerializer(data=request.data)
-    if not serializer.is_valid():
-        return Response({
-            'error': 'Invalid Analysis Request',
-            'message': 'The payment bill analysis request data is invalid. Please ensure the bill_id is provided and valid.',
-            'details': serializer.errors,
-            'error_code': 'INVALID_ANALYSIS_REQUEST'
-        }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
-
-    bill_id = serializer.validated_data['bill_id']
-    organization = get_organization_from_request(request, org_id)
-
-    try:
-        bill = TallyPaymentBill.objects.alive().get(
-            id=bill_id,
-            organization=organization
-        )
-    except TallyPaymentBill.DoesNotExist:
-        return Response(
-            {'error': 'Bill not found'},
-            status=status.HTTP_404_NOT_FOUND
-        )
-
-    if bill.process:
-        return Response({
-            'message': 'Payment Bill Already Analyzed',
-            'data': 'This payment bill has already been processed and analyzed. Use the verification endpoint to modify the analyzed data.',
-            'error_code': 'EXPENSE_BILL_ALREADY_PROCESSED'
-        }, status=status.HTTP_200_OK)
-
-    try:
-        # Check if bill already has analyzed data
-        if bill.analysed_data:
-            logger.info(f"Using existing analyzed data for payment bill {bill_id}")
-            analyzed_bill = process_existing_payment_analysis_data(bill, bill.analysed_data, organization)
-        else:
-            logger.info(f"Running new OpenAI analysis for payment bill {bill_id}")
-            analysis_result = analyze_payment_bill_with_ai(bill, organization)
-            if isinstance(analysis_result, dict) and not analysis_result.get('success'):
-                return Response({
-                    'error': 'Payment Bill Analysis Failed',
-                    'message': 'The payment bill analysis could not be completed. This might be due to poor image quality, unsupported file format, or AI service issues.',
-                    'details': analysis_result.get('error', 'Unknown error'),
-                    'error_code': 'EXPENSE_ANALYSIS_FAILED'
-                }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-            analyzed_bill = analysis_result if not isinstance(analysis_result, dict) else analysis_result.get('analyzed_bill')
-
-        # Check for duplicate bills after analysis
-        is_duplicate, duplicate_bills, max_similarity = check_duplicate_tally_payment_bill(bill, organization)
-        # Persist duplicate metadata so subsequent list/detail reads
-        # surface the warning without re-running the fuzzy check.
-        try:
-            update_bill_duplicate_metadata(bill, duplicate_bills, max_similarity)
-        except Exception as meta_err:
-            logger.warning(f"Failed to persist payment duplicate metadata: {meta_err}")
-
-        response_data = {
-            "detail": "Tally payment bill analyzed successfully",
-            "analyzed_bill": TallyPaymentAnalyzedBillSerializer(analyzed_bill).data
-        }
-
-        # Add duplicate warnings if found
-        if is_duplicate:
-            duplicate_warnings = []
-            from apps.common.views import generate_signed_bill_file_url
-            for dup in duplicate_bills:
-                duplicate_bill = dup['bill']
-                # Build bill URL — signed so the frontend viewer can load
-                # it even though the media endpoint requires auth.
-                bill_url = None
-                if duplicate_bill.file:
-                    try:
-                        bill_url = generate_signed_bill_file_url(
-                            duplicate_bill.file, request=request,
-                        )
-                    except Exception:
-                        bill_url = None
-
-                duplicate_warnings.append({
-                    "duplicate_bill_id": str(duplicate_bill.id),
-                    "duplicate_bill_name": duplicate_bill.bill_munshi_name,
-                    "duplicate_bill_url": bill_url,
-                    "similarity_score": round(dup['similarity_score'], 2),
-                    "match_reasons": dup['match_reasons'],
-                    "invoice_number": dup['invoice_number'],
-                    "vendor_name": dup['vendor_name'],
-                    "total": dup['total'],
-                    "date": dup['date'],
-                    "status": duplicate_bill.status
-                })
-
-            response_data.update({
-                "duplicate_warning": True,
-                "duplicate_count": len(duplicate_bills),
-                "max_similarity": round(max_similarity, 2),
-                "duplicate_bills": duplicate_warnings,
-                "warning_message": f"{round(max_similarity, 1)}% similar to "
-                                  f"{len(duplicate_bills)} existing bill(s)."
-            })
-
-            logger.warning(f"Duplicate Tally payment bill detected for {bill.bill_munshi_name} - {len(duplicate_bills)} similar bills found")
-
-        return Response(response_data, status=status.HTTP_200_OK)
-
-    except Exception as e:
-        logger.error(f"Payment bill analysis failed: {str(e)}")
-        return Response({
-            'error': 'Payment Bill Analysis Failed',
-            'message': 'The payment bill analysis could not be completed. This might be due to poor image quality, unsupported file format, or AI service issues.',
-            'details': str(e),
-            'error_code': 'EXPENSE_ANALYSIS_FAILED'
-        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    """Analyze a payment bill — see ``journal_common``."""
+    return journal_bill_analyze(request, org_id, PAYMENT_FEED)
 
 
 def process_existing_payment_analysis_data(bill, existing_data, organization):
@@ -2430,4 +2256,9 @@ PAYMENT_FEED = JournalFeed(
     party_attr="vendor",
     mode_attr="payment_mode",
     items_key="payment_items",
+    request_serializer=PaymentBillAnalysisRequestSerializer,
+    analysed_serializer=TallyPaymentAnalyzedBillSerializer,
+    process_existing=process_existing_payment_analysis_data,
+    analyze_with_ai=analyze_payment_bill_with_ai,
+    check_duplicate=check_duplicate_tally_payment_bill,
 )

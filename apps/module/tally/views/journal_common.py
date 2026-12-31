@@ -26,7 +26,7 @@ from apps.common.services.activity import (
     BILL_FIELD_LABELS, diff_fields, record_activity, snapshot_bill_fields,
 )
 from apps.common.services.suggestions import remember_party_choices
-from apps.common.utils import get_organization_from_request
+from apps.common.utils import get_organization_from_request, safe_get_nested
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +67,17 @@ class JournalFeed:
     mode_attr: str = ""
     #: ``payment_items`` / ``receipt_items`` — the line rows' key.
     items_key: str = ""
+
+    #: Validates an analyse request's body (bill_id).
+    request_serializer: Any = None
+    #: Serialises the analysed bill back to the frontend.
+    analysed_serializer: Any = None
+    #: Re-uses a stored ``analysed_data`` blob instead of calling the AI.
+    process_existing: Callable = None
+    #: Runs a fresh AI analysis.
+    analyze_with_ai: Callable = None
+    #: Fuzzy duplicate check against this feed's own bills.
+    check_duplicate: Callable = None
 
 
 def _org_denied(org_id):
@@ -366,3 +377,220 @@ def structured_journal_bill_data(analyzed_bill, organization, feed):
             for line in analyzed_bill.gst_lines.all()
         ],
     }
+
+
+# Sentinel strings the FE historically sent when a ledger slot was left
+# blank. The guard is case-insensitive — a "no tax ledger" round-trip
+# must not spawn a bogus ledger on re-verify.
+BLANK_LEDGER_SENTINELS = frozenset({
+    "", "no tax ledger", "no coa ledger", "no purchase ledger", "none", "null",
+})
+
+
+def is_blank_ledger(value):
+    return not value or str(value).strip().lower() in BLANK_LEDGER_SENTINELS
+
+
+def classify_money_mode(ledger):
+    """The plain-terms Bank/Cash category for a picked money ledger.
+
+    These vouchers only care about Bank vs Cash at the abstract level —
+    the specific ledger goes inside ``<ledgers>``. Derived from the
+    ledger's parent-group name:
+      * parent contains ``bank``          -> ``"Bank"``
+      * parent contains ``cash``          -> ``"Cash"``
+      * anything else / no parent / null  -> raw parent name, or ``""``
+    """
+    if ledger is None:
+        return ""
+    parent = getattr(ledger, 'parent', None)
+    if parent is None:
+        return ""
+    # ``ParentLedger`` stores the group name on its own ``.parent`` attr
+    # (yes, awkward naming). Fall back to str() for any other shape.
+    parent_name = getattr(parent, 'parent', None) or str(parent)
+    lowered = (parent_name or "").lower()
+    if 'bank' in lowered:
+        return "Bank"
+    if 'cash' in lowered:
+        return "Cash"
+    return parent_name or ""
+
+
+def extract_journal_lines_from_properties(json_data, alt_key=None):
+    """Line items out of the schema-shaped ("properties") payload.
+
+    The prompt nests them under ``expenses`` for all three feeds;
+    ``alt_key`` is checked only so an older stored payload still parses.
+    """
+    try:
+        rows = safe_get_nested(json_data, ["properties", "expenses", "items"], [])
+        if not rows and alt_key:
+            rows = safe_get_nested(json_data, ["properties", alt_key, "items"], [])
+        if not isinstance(rows, list):
+            return []
+        return [
+            {
+                "description": safe_get_nested(row, ["description", "const"], ""),
+                "category": safe_get_nested(row, ["category", "const"], ""),
+                "amount": safe_get_nested(row, ["amount", "const"], 0),
+            }
+            for row in rows
+            if isinstance(row, dict)
+        ]
+    except Exception:
+        return []
+
+
+def resolve_journal_tax_ledger(entry, tax_type, organization):
+    """UUID-first ledger resolve for a journal-shaped voucher.
+
+    Order:
+      1. explicit ``ledger_id`` UUID (FE dropdown value)
+      2. ``ledger`` string that parses as an existing UUID
+      3. ``ledger`` string treated as a name (blank sentinel skipped)
+
+    Returns None when the slot should be cleared (blank sentinel) or when
+    the identifier does not resolve.
+    """
+    from django.core.exceptions import ValidationError as DjangoValidationError
+
+    from .helpers import find_or_create_tally_tax_ledger
+    from ..models import Ledger
+
+    if not isinstance(entry, dict):
+        return None
+    ledger_id = entry.get("ledger_id")
+    if ledger_id:
+        try:
+            return Ledger.objects.get(id=ledger_id, organization=organization)
+        except (Ledger.DoesNotExist, ValueError, DjangoValidationError):
+            pass
+    raw = entry.get("ledger")
+    if is_blank_ledger(raw):
+        return None
+    try:
+        return Ledger.objects.get(id=str(raw).strip(), organization=organization)
+    except (Ledger.DoesNotExist, ValueError, DjangoValidationError):
+        pass
+    return find_or_create_tally_tax_ledger(str(raw).strip(), tax_type, organization)
+
+
+def journal_bill_analyze(request, org_id, feed):
+    """Run (or re-use) the AI analysis for one journal-shaped bill."""
+    from apps.common.services.duplicate_detection import update_bill_duplicate_metadata
+
+    kind = feed.kind
+    serializer = feed.request_serializer(data=request.data)
+    if not serializer.is_valid():
+        return Response({
+            'error': 'Invalid Analysis Request',
+            'message': f'The {kind} bill analysis request data is invalid. Please ensure the bill_id is provided and valid.',
+            'details': serializer.errors,
+            'error_code': 'INVALID_ANALYSIS_REQUEST'
+        }, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
+
+    bill_id = serializer.validated_data['bill_id']
+    organization = get_organization_from_request(request, org_id)
+
+    try:
+        bill = feed.bill_model.objects.alive().get(id=bill_id, organization=organization)
+    except feed.bill_model.DoesNotExist:
+        return Response({'error': 'Bill not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    if bill.process:
+        # The error codes below say EXPENSE on every feed. They are read
+        # by the frontend, so they are a contract — left as they are.
+        return Response({
+            'message': f'{feed.label} Bill Already Analyzed',
+            'data': f'This {kind} bill has already been processed and analyzed. Use the verification endpoint to modify the analyzed data.',
+            'error_code': 'EXPENSE_BILL_ALREADY_PROCESSED'
+        }, status=status.HTTP_200_OK)
+
+    failed = {
+        'error': f'{feed.label} Bill Analysis Failed',
+        'message': f'The {kind} bill analysis could not be completed. This might be due to poor image quality, unsupported file format, or AI service issues.',
+        'error_code': 'EXPENSE_ANALYSIS_FAILED',
+    }
+
+    try:
+        if bill.analysed_data:
+            logger.info(f"Using existing analyzed data for {kind} bill {bill_id}")
+            analyzed_bill = feed.process_existing(bill, bill.analysed_data, organization)
+        else:
+            logger.info(f"Running new OpenAI analysis for {kind} bill {bill_id}")
+            analysis_result = feed.analyze_with_ai(bill, organization)
+            if isinstance(analysis_result, dict) and not analysis_result.get('success'):
+                return Response(
+                    {**failed, 'details': analysis_result.get('error', 'Unknown error')},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                )
+            analyzed_bill = (
+                analysis_result if not isinstance(analysis_result, dict)
+                else analysis_result.get('analyzed_bill')
+            )
+
+        is_duplicate, duplicate_bills, max_similarity = feed.check_duplicate(bill, organization)
+        # Persist duplicate metadata so subsequent list/detail reads
+        # surface the warning without re-running the fuzzy check.
+        try:
+            update_bill_duplicate_metadata(bill, duplicate_bills, max_similarity)
+        except Exception as meta_err:
+            logger.warning(f"Failed to persist {kind} duplicate metadata: {meta_err}")
+
+        response_data = {
+            "detail": f"Tally {kind} bill analyzed successfully",
+            "analyzed_bill": feed.analysed_serializer(analyzed_bill).data,
+        }
+
+        if is_duplicate:
+            from apps.common.views import generate_signed_bill_file_url
+            duplicate_warnings = []
+            for dup in duplicate_bills:
+                duplicate_bill = dup['bill']
+                # Signed so the frontend viewer can load it even though
+                # the media endpoint requires auth.
+                bill_url = None
+                if duplicate_bill.file:
+                    try:
+                        bill_url = generate_signed_bill_file_url(
+                            duplicate_bill.file, request=request,
+                        )
+                    except Exception:
+                        bill_url = None
+
+                duplicate_warnings.append({
+                    "duplicate_bill_id": str(duplicate_bill.id),
+                    "duplicate_bill_name": duplicate_bill.bill_munshi_name,
+                    "duplicate_bill_url": bill_url,
+                    "similarity_score": round(dup['similarity_score'], 2),
+                    "match_reasons": dup['match_reasons'],
+                    "invoice_number": dup['invoice_number'],
+                    "vendor_name": dup['vendor_name'],
+                    "total": dup['total'],
+                    "date": dup['date'],
+                    "status": duplicate_bill.status,
+                })
+
+            response_data.update({
+                "duplicate_warning": True,
+                "duplicate_count": len(duplicate_bills),
+                "max_similarity": round(max_similarity, 2),
+                "duplicate_bills": duplicate_warnings,
+                "warning_message": f"{round(max_similarity, 1)}% similar to "
+                                  f"{len(duplicate_bills)} existing bill(s)."
+            })
+
+            logger.warning(
+                f"Duplicate Tally {kind} bill detected for {bill.bill_munshi_name} "
+                f"- {len(duplicate_bills)} similar bills found"
+            )
+
+        return Response(response_data, status=status.HTTP_200_OK)
+
+    except Exception as e:
+        logger.error(f"{feed.label} bill analysis failed: {str(e)}")
+        return Response(
+            {**failed, 'details': str(e)},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
