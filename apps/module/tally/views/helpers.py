@@ -857,3 +857,33 @@ def read_line_amounts(item, context=""):
         quantity = Decimal('0')
 
     return price, quantity, price * quantity_float
+
+
+# ---------------------------------------------------------------------
+# Text and ledger naming, shared by all five voucher feeds
+# ---------------------------------------------------------------------
+
+def _clean_tally_text(value):
+    """Sanitize text for Tally XML sync: collapse newlines/tabs/carriage-returns
+    to single spaces. Double-quotes pass through unchanged — inside XML element
+    content `"` is a normal character and does not need escaping, so Tally will
+    receive values like `1" Cello Tape` as-is. The XML serializer handles
+    `<`, `>`, and `&` escaping automatically."""
+    if value is None:
+        return None
+    text = str(value).replace('\r', ' ').replace('\n', ' ').replace('\t', ' ')
+    return ' '.join(text.split())
+
+
+def _ledger_parent_name(ledger):
+    """Return the parent-group name of a Ledger (e.g. ``Sundry Creditors``,
+    ``Duties & Taxes``). Ledger.parent is a FK → ParentLedger, whose ``parent``
+    field carries the actual group name string. Safe on None / partial data —
+    returns ``""`` when anything is missing so the caller can decide whether
+    to emit an empty ``<parent>`` tag or a sensible default."""
+    if ledger is None:
+        return ""
+    parent = getattr(ledger, 'parent', None)
+    if parent is None:
+        return ""
+    return getattr(parent, 'parent', "") or ""

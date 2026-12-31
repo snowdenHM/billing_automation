@@ -1,0 +1,40 @@
+{
+  "data": {
+    "bill_date": "01-12-2026",
+    "bill_no": "MTX-round_off_and_extras",
+    "company": "Matrix Payload Org",
+    "id": "<id>",
+    "items": [],
+    "ledgers": [
+      {
+        "amount": "10000.00",
+        "ledger": "Purchase 18%",
+        "parent": "Purchase Accounts"
+      },
+      {
+        "amount": "1800.00",
+        "ledger": "IGST 18%",
+        "parent": "Duties & Taxes",
+        "rate": "18%"
+      },
+      {
+        "amount": "50.00",
+        "ledger": "Freight Inward",
+        "parent": "Indirect Expenses"
+      },
+      {
+        "amount": "-0.40",
+        "ledger": "Round Off",
+        "parent": "Indirect Expenses"
+      }
+    ],
+    "notes": "Bill from Matrix Supplier entered via BillMunshi http://localhost:5173/tally/vendor-bill/<id>",
+    "total_amount": "11850.00",
+    "vendor_gst_in": "",
+    "vendor_name": "Matrix Supplier",
+    "vendor_parent": "Sundry Creditors",
+    "voucher_date": "01-12-2026",
+    "voucher_type": "Purchase"
+  },
+  "dropped": []
+}

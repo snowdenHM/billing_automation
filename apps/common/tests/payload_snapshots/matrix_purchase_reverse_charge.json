@@ -1,0 +1,36 @@
+{
+  "data": {
+    "bill_date": "01-12-2026",
+    "bill_no": "MTX-reverse_charge",
+    "company": "Matrix Payload Org",
+    "id": "<id>",
+    "items": [],
+    "ledgers": [
+      {
+        "amount": "10000.00",
+        "ledger": "Purchase 18%",
+        "parent": "Purchase Accounts"
+      },
+      {
+        "amount": "1800.00",
+        "ledger": "IGST 18%",
+        "parent": "Duties & Taxes",
+        "rate": "18%"
+      },
+      {
+        "amount": "1800.00",
+        "debit_or_credit": "credit",
+        "ledger": "IGST RCM Payable",
+        "parent": "Duties & Taxes"
+      }
+    ],
+    "notes": "Bill from Matrix Supplier entered via BillMunshi http://localhost:5173/tally/vendor-bill/<id>",
+    "total_amount": "11800.00",
+    "vendor_gst_in": "",
+    "vendor_name": "Matrix Supplier",
+    "vendor_parent": "Sundry Creditors",
+    "voucher_date": "01-12-2026",
+    "voucher_type": "Purchase"
+  },
+  "dropped": []
+}

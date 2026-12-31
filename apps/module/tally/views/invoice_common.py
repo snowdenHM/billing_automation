@@ -33,6 +33,7 @@ from typing import Any, Callable
 import json
 import logging
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
@@ -54,9 +55,25 @@ from apps.common.utils import (
     normalize_product_gst, parse_bill_date, safe_get_nested,
 )
 
-from .helpers import read_line_amounts
+from ..models import StockItem, TallyConfig
+from .helpers import (
+    _clean_tally_text, _ledger_parent_name, read_line_amounts,
+)
 
 logger = logging.getLogger(__name__)
+
+# Shape switches for the sync payload. Both invoice feeds carried their
+# own copy of each of these with identical values; one copy means they
+# cannot drift apart. They are compile-time constants, not settings —
+# nothing flips them at runtime — and each one guards a tag the
+# deployed Tally connector may or may not have been built to read.
+EMIT_PARTY_EXTRAS = True
+EMIT_LEDGER_EXTRAS = True
+EMIT_ITEM_EXTRAS = True
+EMIT_ITEM_PARENT = False
+#: Quantities go out as whole numbers. Both feeds held their own copy
+#: of this; test_tally_line_quantity.py pins what each value emits.
+EMIT_DECIMAL_QUANTITY = False
 
 
 
@@ -96,6 +113,67 @@ class InvoiceFeed:
     find_party: Callable
     validate_ownership: Callable
     learn_item_choices: Callable
+
+    # -- what the sync payload is allowed to say -----------------------
+    # These name tags the deployed Tally TCP/TDL connector parses. The
+    # connector is installed on the client's machine and cannot be
+    # updated in step with this codebase, so each value here is a
+    # contract. apps/common/tests/test_invoice_payload_matrix.py pins
+    # every one of them across seventeen bill shapes.
+
+    #: ``Purchase`` or ``Sales`` — Tally's voucher type.
+    voucher_type: str
+    #: Opens the narration: ``Bill from`` / ``Sales invoice to``.
+    notes_opening: str
+    #: ``vendor_name`` or ``customer_name``: the party tag, and the only
+    #: party tag. The gst_in and parent tags are derived from it below
+    #: rather than listed, so a feed cannot be given a mismatched set.
+    party_tag: str
+    #: ``purchase_ledger`` or ``sales_ledger``: the line's account tag.
+    line_ledger_tag: str
+    #: The frontend route for the narration permalink. Must match
+    #: App.jsx — a link that 404s is worse than none.
+    url_segment: str
+    #: Shown in the narration when no party ledger was matched.
+    unknown_party: str
+    #: The group a party ledger falls back to: Sundry Creditors for a
+    #: supplier, Sundry Debtors for a customer.
+    party_parent_default: str
+    #: The group a line ledger falls back to. Sales rows carried
+    #: ``Purchase Accounts`` here until 2026-12-31 — a sales amount
+    #: filed under a purchase group.
+    coa_default_parent: str
+    #: The sentinel a line with no account FK is given.
+    no_line_ledger_label: str
+    #: What that account is called when the operator is told to set one.
+    line_ledger_label: str
+    #: Names the sync path reads as "no account picked". Narrower than
+    #: ``blank_ledgers``: that one compares identifiers submitted at
+    #: verify, this one compares the name of a Ledger row that exists.
+    sync_blank_ledgers: frozenset
+    #: Builds the reverse-charge rows, or None for a feed that has no
+    #: such thing. Reverse charge is the buyer paying tax the supplier
+    #: did not charge, so a sales voucher must never grow these rows.
+    rcm_rows: Any = None
+
+    @property
+    def party_gst_tag(self):
+        return self.party_tag.replace("_name", "_gst_in")
+
+    @property
+    def party_parent_tag(self):
+        return self.party_tag.replace("_name", "_parent")
+
+    @property
+    def line_ledger_parent_tag(self):
+        return f"{self.line_ledger_tag}_parent"
+
+    def notes_for(self, party_name, bill_url):
+        """The narration Tally stores against the voucher."""
+        return (
+            f"{self.notes_opening} {party_name} entered via BillMunshi "
+            f"{bill_url}"
+        )
 
     def tax_ledger(self, organization, igst_val, cgst_val, sgst_val,
                    ledger_type="bill", rate=None):
@@ -1591,3 +1669,594 @@ def process_analysis(bill, json_data, organization, *, feed):
         import traceback
         logger.error(f"Traceback: {traceback.format_exc()}")
         raise Exception(f"Error processing analysis data: {str(e)}")
+
+
+def _resolve_stock_item(organization, name, cache=None):
+    """Look up an existing ``StockItem`` by (organization, name). Returns None
+    when not found. Used to pull inline-master extras (``parent``, ``unit``,
+    ``gst_rate``, ``hsn_code``) into the voucher payload so the Tally TDL can
+    create the item on-the-fly if it doesn't already have it."""
+    if not name:
+        return None
+    # ``cache`` is a per-request dict: the sync feed resolves the same item
+    # names over and over across a batch of bills, one query each.
+    if cache is not None and name in cache:
+        return cache[name]
+    try:
+        item = StockItem.objects.filter(
+            organization=organization, name=name
+        ).first()
+    except Exception:
+        item = None
+    if cache is not None:
+        cache[name] = item
+    return item
+
+# ---------------------------------------------------------------------
+# The payload the Tally connector reads
+# ---------------------------------------------------------------------
+
+def sync_payload(analyzed_bill, organization, cache=None, *, feed):
+    """Build the simplified sync payload for Tally TCP.
+
+    Top-level shape:
+        {
+          "bill_no": str, "bill_date": "DD-MM-YYYY",
+          "party_name": str, "company": str,
+          "total_amount": "3776.00",
+          "notes": str,
+          "ledgers": [
+            # Flat list — one entry per (tax_type, ledger) bucket for GST
+            # entries, single bill-level entry for discount/cess/freight/
+            # round_off. ``rate`` is present only on GST entries.
+            {"amount": "288.00", "ledger": "CGST (ITC) @ 9%", "rate": "18%"},
+            {"amount": "288.00", "ledger": "SGST (ITC) @ 9%", "rate": "18%"},
+            {"amount": "100.00", "ledger": "Discount Received"},
+            ...
+          ],
+          "items": [   # NO tax fields per item
+            {"name", "details", feed.line_ledger_tag,
+             "price", "quantity", "amount"},
+          ]
+        }
+
+    Mixed-rate bills produce multiple cgst/sgst/igst entries (one per
+    distinct ledger). Discount/cess/freight/round_off are bill-level
+    single entries. Any tax with amount == 0 is dropped entirely.
+    """
+    party_ledger = getattr(analyzed_bill, feed.party_attr, None)
+    bill_date_str = (
+        analyzed_bill.bill_date.strftime('%d-%m-%Y') if analyzed_bill.bill_date else None
+    )
+    # Correction 2: the date Tally posts the voucher under. Today unless
+    # the operator chose otherwise — never the bill's own date, which is
+    # whatever the invoice was printed with and is sent separately. It
+    # freezes once Tally confirms the voucher (see bill_status.py).
+    voucher_date_str = (
+        analyzed_bill.voucher_date or timezone.localdate()
+    ).strftime('%d-%m-%Y')
+    company_name = organization.name if hasattr(organization, 'name') else str(organization.id)
+
+    party_name = party_ledger.name if party_ledger and party_ledger.name else feed.unknown_party
+    # Base URL is configurable so staging/self-hosted deployments
+    # don't leak the production domain into Tally narration.
+    _base = getattr(settings, "SITE_URL", "https://billmunshi.com").rstrip("/")
+    bill_url = f"{_base}/tally/{feed.url_segment}/{analyzed_bill.selected_bill.id}"
+    notes_message = feed.notes_for(party_name, bill_url)
+
+    # A converted voucher must say so. Without this Tally receives a
+    # rupee figure with nothing recording that it began as 10,000 USD
+    # at a notified rate — the conversion becomes unauditable the
+    # moment it leaves this system. Appended to the existing narration
+    # text: no tag is added and an INR bill (rate 1) reads exactly as
+    # it did before.
+    _ccy = (getattr(analyzed_bill, "currency", None) or "INR").upper()
+    _fx = getattr(analyzed_bill, "exchange_rate", None)
+    if _ccy != "INR" and _fx:
+        _ref = (getattr(analyzed_bill, "exchange_rate_reference", "") or "").strip()
+        notes_message += (
+            f" | Converted from {_ccy} at 1 {_ccy} = {_fx} INR"
+            + (f" ({_ref})" if _ref else "")
+        )
+
+    Q2 = Decimal('0.01')
+
+    def _money(value):
+        """Coerce to a 2-dp Decimal. Empty/invalid → 0.00."""
+        if value is None or value == '':
+            return Decimal('0.00')
+        try:
+            return Decimal(str(value)).quantize(Q2)
+        except (InvalidOperation, ValueError, TypeError):
+            return Decimal('0.00')
+
+    def _fmt_money(value):
+        """Render Decimal as ``"288.00"`` — never ``"288.0"`` and never float."""
+        return f"{_money(value):.2f}"
+
+    # ------------------------------------------------------------------
+    # Inventory toggle (Settings → Tally Integration → "Inventory Sync").
+    # When OFF the voucher is emitted in "Accounting Invoice" mode:
+    #   * <items> is left empty (Tally treats it as a plain accounting
+    #     voucher, no stock update).
+    #   * The taxable amount rolls up into a single <ledger> row using
+    #     the products' line ledger (or the first item's if mixed).
+    # When ON (default from a user's PoV, though the DB default is
+    # False for legacy reasons) the existing per-item shape is emitted.
+    # ------------------------------------------------------------------
+    cache = cache if cache is not None else {}
+    if "tally_config" not in cache:
+        cache["tally_config"] = TallyConfig.objects.filter(organization=organization).first()
+    tally_config = cache["tally_config"]
+    # Correction 44: the voucher's own choice wins. ``None`` — every
+    # voucher posted before the field existed, and every one where
+    # nobody touched the switch — falls through to the organisation
+    # setting, so the payload for an untouched bill is byte-identical
+    # to what it was.
+    _bill_inventory = getattr(analyzed_bill, 'enable_inventory', None)
+    if _bill_inventory is None:
+        use_inventory = bool(getattr(tally_config, 'tally_product_allow_sync', False))
+    else:
+        use_inventory = bool(_bill_inventory)
+
+    # Amounts that would be left out of <ledgers> because no ledger is
+    # mapped. <total_amount> still carries them, so emitting such a bill
+    # produces an unbalanced voucher. The caller withholds the bill.
+    dropped_amounts = []
+
+    # ------------------------------------------------------------------
+    # Items: ZERO tax fields here. All tax info lives in the <taxes>
+    # block which is grouped by (type, ledger) below.
+    # ------------------------------------------------------------------
+    items_payload = []
+    line_records = []  # used for grouping taxes; (amount_decimal, gst_rate, igst_ledger, igst_amt, cgst_ledger, cgst_amt, sgst_ledger, sgst_amt)
+
+    use_consolidated = bool(getattr(analyzed_bill, 'consolidate', False))
+    if use_consolidated:
+        try:
+            source_lines = list(analyzed_bill.consolidated_products.all())
+            if not source_lines:
+                # Empty consolidation table — silently fall back to individual.
+                use_consolidated = False
+        except Exception as exc:
+            logger.error(
+                f"Error reading consolidated products for bill {analyzed_bill.bill_no}: {exc}"
+            )
+            use_consolidated = False
+
+    if not use_consolidated:
+        source_lines = list(analyzed_bill.products.all())
+
+    logger.info(
+        "prepare_sync_data: bill=%s, lines=%d, source=%s, inventory=%s",
+        analyzed_bill.bill_no, len(source_lines),
+        'consolidated' if use_consolidated else 'individual',
+        'on' if use_inventory else 'off',
+    )
+
+    # ------------------------------------------------------------------
+    # A stock item can be neither matched nor created without a name, so a
+    # line with a blank ``item_name`` cannot be posted in Item-Invoice mode:
+    # Tally gets ``<item><name></name></item>``, the inventory entry has no
+    # stock item, and the WHOLE voucher is rejected. The connector only logs
+    # "StockItem  does not exists." and moves on, so the bill just silently
+    # never appears.
+    #
+    # This is normal for service bills — professional fees, rent, stall
+    # charges — which have nothing to put in inventory. Fall the bill back to
+    # Accounting-Invoice mode instead: the amounts roll into their
+    # line-ledger ``<ledger>`` rows, which is the correct accounting
+    # shape for a service line and posts cleanly.
+    #
+    # Whole bill, not per line: a Tally voucher is either Item-Invoice or
+    # Accounting-Invoice, so a mix would be emitted in a shape the connector
+    # cannot post.
+    # ------------------------------------------------------------------
+    if use_inventory:
+        unnamed = [
+            line for line in source_lines
+            if not (_clean_tally_text(getattr(line, 'item_name', '')) or '').strip()
+        ]
+        if unnamed:
+            logger.warning(
+                "Bill %s: %d of %d line(s) have no item name — emitting the "
+                "voucher in accounting-invoice mode (amounts posted to the "
+                "%s) instead of shipping an unnamed stock item that Tally "
+                "would reject.",
+                analyzed_bill.bill_no, len(unnamed), len(source_lines),
+                feed.line_ledger_label,
+            )
+            use_inventory = False
+
+    # Accounting-invoice mode rollup: bucket product amounts by their
+    # line ledger so a mixed-rate bill (some 18%, some 28% items)
+    # still emits ONE <ledger> row per distinct line ledger.
+    # Only used when ``use_inventory=False``.
+    line_rollup = {}  # {line_ledger_name: {"total": Decimal, "ledger": Ledger|None}}
+
+    for line in source_lines:
+        # The line ledger is the ledger that the bill amount
+        # is booked against (e.g. ``PURCHASE ACCOUNTS @18%``). It is the
+        # FK named ``taxes`` on the product model.
+        line_ledger_obj = getattr(line, 'taxes', None)
+        line_ledger_name = (
+            str(line_ledger_obj) if line_ledger_obj else feed.no_line_ledger_label
+        )
+
+        if use_inventory:
+            # Item-invoice mode — per-item <item> rows with the line
+            # ledger attached to each one. Inline-master extras (parent,
+            # unit, gst_rate, hsn_code) come from the org's StockItem row
+            # (created by the quick-add flow); Tally uses them only when
+            # the stock item doesn't already exist on its side.
+            item_name = _clean_tally_text(getattr(line, 'item_name', '')) or ""
+            item_entry = {"name": item_name}
+
+            # Stock-item creation extras, read off the org's StockItem row
+            # (the one the quick-add flow writes). Tally uses them only when
+            # it has no item by this name; they are ignored otherwise.
+            if EMIT_ITEM_EXTRAS:
+                stock_item = _resolve_stock_item(
+                    organization, item_name, cache.setdefault("stock_items", {})
+                )
+                item_entry.update({
+                    # Same fallback order as gst_rate below: the master
+                    # first, then what the invoice line itself said.
+                    "unit": (
+                        getattr(stock_item, 'unit', None)
+                        or getattr(line, 'unit', None)
+                        or "Nos"
+                    ),
+                    # Fall back to the line's own GST rate when the stock
+                    # item master has none — on a bill that rate is the more
+                    # reliable of the two.
+                    "gst_rate": (
+                        getattr(stock_item, 'gst_rate', None)
+                        or getattr(line, 'product_gst', None)
+                        or ""
+                    ),
+                    # An unmapped stock item used to send an empty HSN,
+                    # which is the one field GSTR-1's HSN summary is
+                    # built from. The line carries what the invoice
+                    # printed, so use it rather than shipping nothing.
+                    "hsn_code": (
+                        getattr(stock_item, 'hsn_code', None)
+                        or getattr(line, 'hsn', None)
+                        or ""
+                    ),
+                })
+                # Stock GROUP. Separate flag because it was not part of the
+                # request: with no <parent> Tally files a newly created item
+                # under "Primary", which is the usual answer anyway. Turn on
+                # to preserve a real stock group instead.
+                if EMIT_ITEM_PARENT:
+                    item_entry["parent"] = (
+                        getattr(stock_item, 'parent', None) or "Primary"
+                    )
+
+            item_entry.update({
+                "details": _clean_tally_text(getattr(line, 'item_details', '')) or "",
+                feed.line_ledger_tag: line_ledger_name,
+            })
+            # The line account is a ledger, so this rides with the
+            # ledger extras rather than the stock-item ones.
+            if EMIT_LEDGER_EXTRAS:
+                item_entry[feed.line_ledger_parent_tag] = (
+                    _ledger_parent_name(line_ledger_obj) or feed.coa_default_parent
+                )
+            # A line discount is posted net, not as a tag of its own:
+            # adding one would change the voucher's shape and the
+            # connector's TDL would have to be rebuilt for it.
+            #
+            # BOTH price and amount are netted, so that
+            # ``price x quantity == amount`` still holds. Netting the
+            # amount alone would leave the two disagreeing, and a TDL
+            # that re-derives the amount from price x quantity would
+            # then drop the discount without saying so. Netting both
+            # survives either reading, and the discounted rate is the
+            # rate this line actually cost.
+            # No discount on this line means the stored figures are
+            # emitted exactly as before — not re-derived. Deriving the
+            # price from amount / quantity unconditionally would change
+            # the output for every existing bill whose stored price x
+            # quantity does not equal its amount, which is the ordinary
+            # case whenever a fractional quantity was truncated into
+            # the integer field.
+            _line_qty = fmt_quantity(getattr(line, 'quantity', 0), EMIT_DECIMAL_QUANTITY)
+            _line_disc = abs(_money(getattr(line, 'discount', 0)))
+            if _line_disc == 0:
+                _line_price = _money(getattr(line, 'price', 0))
+                _line_amount = _money(getattr(line, 'amount', 0))
+            else:
+                _line_amount = _money(getattr(line, 'amount', 0)) - _line_disc
+                if _line_amount < 0:
+                    _line_amount = Decimal('0.00')
+                _line_price = (
+                    _line_amount / _line_qty if _line_qty
+                    else _money(getattr(line, 'price', 0)) - _line_disc
+                )
+            item_entry.update({
+                "price": _fmt_money(_line_price),
+                "quantity": _line_qty,
+                "amount": _fmt_money(_line_amount),
+            })
+            items_payload.append(item_entry)
+        else:
+            # Accounting-invoice mode — collapse into a line-ledger
+            # rollup that will be prepended to the ``ledgers_payload`` below.
+            slot = line_rollup.setdefault(
+                line_ledger_name,
+                {"total": Decimal('0.00'), "ledger": line_ledger_obj},
+            )
+            slot["total"] += _money(getattr(line, 'amount', 0))
+            # Keep the first non-null ledger obj we saw (all lines with the
+            # same line-ledger name necessarily share the FK).
+            if slot["ledger"] is None and line_ledger_obj is not None:
+                slot["ledger"] = line_ledger_obj
+
+        # Capture line-level tax info for the grouping pass below.
+        # Per-product GST ledger FKs only exist on individual products,
+        # not consolidated. Fall back to bill-level ledgers when missing.
+        line_records.append({
+            "rate": getattr(line, 'product_gst', None) or '',
+            "igst_amt": _money(getattr(line, 'igst', 0)),
+            "cgst_amt": _money(getattr(line, 'cgst', 0)),
+            "sgst_amt": _money(getattr(line, 'sgst', 0)),
+            "igst_ledger": (
+                getattr(line, 'igst_ledger', None) or analyzed_bill.igst_taxes
+            ),
+            "cgst_ledger": (
+                getattr(line, 'cgst_ledger', None) or analyzed_bill.cgst_taxes
+            ),
+            "sgst_ledger": (
+                getattr(line, 'sgst_ledger', None) or analyzed_bill.sgst_taxes
+            ),
+        })
+
+    # ------------------------------------------------------------------
+    # GST grouping: collapse per-line cgst/sgst/igst into one entry per
+    # (tax_type, ledger). Mixed-rate bills emit multiple entries of the
+    # same tax_type — Tally TDL must iterate.
+    # ------------------------------------------------------------------
+    gst_buckets = {}  # key=(tax_type, ledger_id_or_name) -> aggregated dict
+
+    def _bucket_for(tax_type, ledger):
+        if ledger is None:
+            return None
+        # Prefer FK PK for bucket key (handles same name across orgs);
+        # fall back to ledger name when only a string is present.
+        ledger_id = getattr(ledger, 'pk', None) or getattr(ledger, 'id', None) or str(ledger)
+        ledger_name = str(ledger)
+        key = (tax_type, ledger_id)
+        if key not in gst_buckets:
+            gst_buckets[key] = {
+                "type": tax_type,
+                "amount": Decimal('0.00'),
+                "ledger": ledger_name,
+                # Internal bucket only — NOT the payload. It reaches the wire
+                # solely through the ``ledgers_payload.append`` below, which
+                # is gated on EMIT_LEDGER_EXTRAS. Carried here so the
+                # flag can be flipped without re-plumbing the grouping pass.
+                "parent": _ledger_parent_name(ledger) or "Duties & Taxes",
+                "rates": [],  # collected for `rate` attribute
+            }
+        return gst_buckets[key]
+
+    for rec in line_records:
+        for tax_type in ("igst", "cgst", "sgst"):
+            amt = rec[f"{tax_type}_amt"]
+            if amt == 0:
+                continue
+            bucket = _bucket_for(tax_type, rec[f"{tax_type}_ledger"])
+            if bucket is None:
+                logger.warning(
+                    "Line has %s amount %s but no ledger — skipping in payload",
+                    tax_type, amt,
+                )
+                dropped_amounts.append(
+                    f"{tax_type.upper()} {_fmt_money(amt)} has no tax ledger"
+                )
+                continue
+            bucket["amount"] += amt
+            if rec["rate"]:
+                bucket["rates"].append(rec["rate"])
+
+    # Tax the bill records that no line carries.
+    #
+    # Every GST row in this payload comes from ``line_records``. A bill
+    # whose tax sits only at bill level — a voucher moved here from the
+    # Payment or Journal stack, where tax belongs to the voucher rather
+    # than to its lines — therefore contributes no GST row at all, while
+    # <total_amount> still credits the party the tax. That posts an
+    # unbalanced voucher, and nothing in the payload says so.
+    #
+    # It is not fixed here by inventing rows: picking the ledger would
+    # mean guessing, and a tax posted to the wrong account is worse than
+    # one that did not post. It is reported instead, through the same
+    # ``dropped_amounts`` channel the caller already refuses on, so the
+    # bill stops with a message naming the figure. Opening the bill
+    # recovers the rate onto the lines, and then it syncs.
+    _bucketed = {"igst": Decimal("0.00"), "cgst": Decimal("0.00"), "sgst": Decimal("0.00")}
+    for _b in gst_buckets.values():
+        if _b["type"] in _bucketed:
+            _bucketed[_b["type"]] += _money(_b["amount"])
+    for _type, _posted in _bucketed.items():
+        _recorded = _money(getattr(analyzed_bill, _type, 0))
+        _shortfall = _recorded - _posted
+        # A rupee of slack, matching the reconciliation tolerance used
+        # elsewhere: per-line rounding should not stop a good bill.
+        if _shortfall > Decimal("1.00"):
+            dropped_amounts.append(
+                f"{_type.upper()} {_fmt_money(_shortfall)} is recorded on the bill "
+                f"but not on any line — open the bill and set the GST rate on its "
+                f"line items, then verify it again"
+            )
+
+    # Sort GST buckets in a stable, predictable order before flattening:
+    # cgst → sgst → igst, ascending by rate so mixed-rate bills read
+    # "18% then 28%". The Tally side doesn't depend on the order, but a
+    # stable order keeps the payload diff-friendly for QA.
+    _gst_order = {"cgst": 0, "sgst": 1, "igst": 2}
+
+    def _rate_num(s):
+        try:
+            return float(str(s).replace('%', '').strip())
+        except (ValueError, TypeError):
+            return 0.0
+
+    sorted_gst_buckets = sorted(
+        gst_buckets.values(),
+        key=lambda b: (
+            _gst_order.get(b["type"], 99),
+            _rate_num(max(set(b["rates"]), key=b["rates"].count) if b["rates"] else ""),
+        ),
+    )
+
+    ledgers_payload = []
+    # When inventory sync is OFF we prepend a <ledger> row per distinct
+    # line ledger — this is what makes the payload valid for
+    # Tally's "Accounting Invoice" voucher mode (no stock update).
+    #
+    # ``feed.no_line_ledger_label`` is a sentinel from lines that had no
+    # taxes FK — sending it as a real ledger name gets rejected by
+    # Tally ("Ledger not found"). Skip those rows and log so the
+    # operator can fix the mapping.
+    if not use_inventory:
+        _BLANK = feed.sync_blank_ledgers
+        for pledger_name, slot in line_rollup.items():
+            total = slot["total"]
+            pledger_obj = slot["ledger"]
+            if total == 0:
+                continue
+            if (pledger_name or "").strip().lower() in _BLANK:
+                logger.warning(
+                    "Sync inventory-OFF: skipping ₹%s with no %s for bill %s — "
+                    "configure one on the line item.",
+                    _fmt_money(total), feed.line_ledger_label,
+                    analyzed_bill.bill_no,
+                )
+                dropped_amounts.append(
+                    f"{_fmt_money(total)} has no {feed.line_ledger_label}"
+                )
+                continue
+            ledgers_payload.append({
+                "amount": _fmt_money(total),
+                "ledger": pledger_name,
+                **({"parent": (
+                    _ledger_parent_name(pledger_obj) or feed.coa_default_parent
+                )} if EMIT_LEDGER_EXTRAS else {}),
+            })
+
+    for entry in sorted_gst_buckets:
+        # Pick the dominant rate seen across grouped lines for the
+        # informational `<rate>` element. (Within one ledger bucket
+        # the rate is normally identical — multiple values would only
+        # show up in malformed data.)
+        rate_str = ""
+        if entry["rates"]:
+            rate_str = max(set(entry["rates"]), key=entry["rates"].count)
+        ledgers_payload.append({
+            "amount": _fmt_money(entry["amount"]),
+            "ledger": entry["ledger"],
+            **({"parent": entry.get("parent") or "Duties & Taxes"}
+               if EMIT_LEDGER_EXTRAS else {}),
+            "rate": rate_str,
+        })
+
+    # ------------------------------------------------------------------
+    # Bill-level extras: discount / cess / freight / round_off.
+    # Single entry each, dropped when zero. ``round_off`` may be negative.
+    # No ``rate`` for these — they are flat values, classified by the
+    # ledger name on the Tally side.
+    #
+    # ``discount`` is emitted exactly as stored. It used to be negated here
+    # because the model kept it as a positive "amount taken off the bill";
+    # discount is now signed like ``round_off`` (a reduction is already
+    # negative), so inverting it again would post it the wrong way round.
+    # ------------------------------------------------------------------
+    extras = (
+        ("discount", analyzed_bill.discount, analyzed_bill.discount_taxes),
+        ("cess", analyzed_bill.cess, analyzed_bill.cess_taxes),
+        ("freight", analyzed_bill.freight, analyzed_bill.freight_taxes),
+        ("round_off",
+         getattr(analyzed_bill, 'round_off', 0),
+         getattr(analyzed_bill, 'round_off_taxes', None)),
+    )
+    # Default parent groups for extras when the ledger has none set
+    # (Tally uses these only if the ledger doesn't already exist).
+    _extras_default_parent = {
+        "discount": "Indirect Expenses",
+        "cess": "Duties & Taxes",
+        "freight": "Indirect Expenses",
+        "round_off": "Indirect Expenses",
+    }
+    for tax_type, amount, ledger in extras:
+        amt = _money(amount)
+        if amt == 0:
+            continue
+        ledgers_payload.append({
+            "amount": _fmt_money(amt),
+            "ledger": str(ledger) if ledger else "No Tax Ledger",
+            **({"parent": (
+                _ledger_parent_name(ledger)
+                or _extras_default_parent.get(tax_type, "Indirect Expenses")
+            )} if EMIT_LEDGER_EXTRAS else {}),
+        })
+
+    # ------------------------------------------------------------------
+    # Reverse charge: the liability mirroring the input credit above.
+    # Nothing is appended unless the bill is reverse-charge AND the
+    # importer is known to read ``debit_or_credit`` — so for
+    # every ordinary bill this block adds nothing and the payload is
+    # byte-identical to what the connector already receives.
+    # ------------------------------------------------------------------
+    if feed.rcm_rows and getattr(analyzed_bill, "is_reverse_charge", False):
+        for row in feed.rcm_rows(analyzed_bill, organization):
+            ledgers_payload.append({
+                "amount": _fmt_money(row["amount"]),
+                "ledger": str(row["ledger"]),
+                **({"parent": _ledger_parent_name(row["ledger"]) or "Duties & Taxes"}
+                   if EMIT_LEDGER_EXTRAS else {}),
+                "debit_or_credit": "credit",
+            })
+
+    bill_data = {
+        # ``id`` is the BillMunshi bill UUID. The Tally TCP / TDL connector
+        # echoes it back via the ``tally_status`` callback API so the
+        # backend can flag the right bill as posted (``tally_synced=True``)
+        # without having to match on bill_no + party + date heuristics.
+        "id": str(analyzed_bill.selected_bill.id),
+        "bill_no": analyzed_bill.bill_no,
+        "bill_date": bill_date_str,
+        "voucher_date": voucher_date_str,
+        "voucher_type": feed.voucher_type,
+        # The party tag. Which name it carries, and what the Tally
+        # importer reads it as, is this feed's contract — stated on
+        # the wrapper in the view module. Deliberately a single tag:
+        # the purchase feed once carried a second one holding the
+        # identical value, nothing read it, and it was removed.
+        feed.party_tag: party_name,
+        "company": company_name,
+        "total_amount": _fmt_money(analyzed_bill.total),
+        "notes": notes_message,
+        "ledgers": ledgers_payload,
+        "items": items_payload,
+    }
+
+    # Inline-master extras for the party ledger, inserted right after
+    # the party tag so the sibling grouping stays readable. Gated — see
+    # EMIT_PARTY_EXTRAS.
+    if EMIT_PARTY_EXTRAS:
+        _with_extras = {}
+        for _k, _v in bill_data.items():
+            _with_extras[_k] = _v
+            if _k == feed.party_tag:
+                _with_extras[feed.party_gst_tag] = (
+                    getattr(party_ledger, 'gst_in', None) or ""
+                ) if party_ledger else ""
+                _with_extras[feed.party_parent_tag] = (
+                    _ledger_parent_name(party_ledger) or feed.party_parent_default
+                )
+        bill_data = _with_extras
+
+    return {"data": bill_data, "dropped": dropped_amounts}

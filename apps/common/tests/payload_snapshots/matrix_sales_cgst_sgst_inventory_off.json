@@ -1,0 +1,36 @@
+{
+  "data": {
+    "bill_date": "01-12-2026",
+    "bill_no": "MTX-cgst_sgst_inventory_off",
+    "company": "Matrix Payload Org",
+    "customer_gst_in": "",
+    "customer_name": "Matrix Customer",
+    "customer_parent": "Sundry Debtors",
+    "id": "<id>",
+    "items": [],
+    "ledgers": [
+      {
+        "amount": "10000.00",
+        "ledger": "Sales 18%",
+        "parent": "Sales Accounts"
+      },
+      {
+        "amount": "900.00",
+        "ledger": "CGST 9%",
+        "parent": "Duties & Taxes",
+        "rate": "18%"
+      },
+      {
+        "amount": "900.00",
+        "ledger": "SGST 9%",
+        "parent": "Duties & Taxes",
+        "rate": "18%"
+      }
+    ],
+    "notes": "Sales invoice to Matrix Customer entered via BillMunshi http://localhost:5173/tally/sales-bill/<id>",
+    "total_amount": "11800.00",
+    "voucher_date": "01-12-2026",
+    "voucher_type": "Sales"
+  },
+  "dropped": []
+}

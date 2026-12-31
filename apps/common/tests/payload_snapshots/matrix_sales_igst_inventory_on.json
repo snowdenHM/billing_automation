@@ -1,0 +1,38 @@
+{
+  "data": {
+    "bill_date": "01-12-2026",
+    "bill_no": "MTX-igst_inventory_on",
+    "company": "Matrix Payload Org",
+    "customer_gst_in": "",
+    "customer_name": "Matrix Customer",
+    "customer_parent": "Sundry Debtors",
+    "id": "<id>",
+    "items": [
+      {
+        "amount": "10000.00",
+        "details": "A4 paper",
+        "gst_rate": "18%",
+        "hsn_code": "",
+        "name": "Paper",
+        "price": "100.00",
+        "quantity": 100,
+        "sales_ledger": "Sales 18%",
+        "sales_ledger_parent": "Sales Accounts",
+        "unit": "Nos"
+      }
+    ],
+    "ledgers": [
+      {
+        "amount": "1800.00",
+        "ledger": "IGST 18%",
+        "parent": "Duties & Taxes",
+        "rate": "18%"
+      }
+    ],
+    "notes": "Sales invoice to Matrix Customer entered via BillMunshi http://localhost:5173/tally/sales-bill/<id>",
+    "total_amount": "11800.00",
+    "voucher_date": "01-12-2026",
+    "voucher_type": "Sales"
+  },
+  "dropped": []
+}

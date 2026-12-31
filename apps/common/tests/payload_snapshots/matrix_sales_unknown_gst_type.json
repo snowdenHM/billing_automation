@@ -1,0 +1,24 @@
+{
+  "data": {
+    "bill_date": "01-12-2026",
+    "bill_no": "MTX-unknown_gst_type",
+    "company": "Matrix Payload Org",
+    "customer_gst_in": "",
+    "customer_name": "Matrix Customer",
+    "customer_parent": "Sundry Debtors",
+    "id": "<id>",
+    "items": [],
+    "ledgers": [
+      {
+        "amount": "10000.00",
+        "ledger": "Sales 18%",
+        "parent": "Sales Accounts"
+      }
+    ],
+    "notes": "Sales invoice to Matrix Customer entered via BillMunshi http://localhost:5173/tally/sales-bill/<id>",
+    "total_amount": "10000.00",
+    "voucher_date": "01-12-2026",
+    "voucher_type": "Sales"
+  },
+  "dropped": []
+}
