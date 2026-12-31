@@ -642,7 +642,11 @@ def _update_expense_consolidated(updated_bill, consolidate_prod_data, organizati
                 consolidation_notes='Created from frontend verification',
             )
     except Exception as e:
+        # The stored rows were deleted a few lines up. Swallowing this
+        # committed that delete with nothing to replace it; verify is one
+        # transaction, so raising puts the operator's lines back.
         logger.error(f"Error processing consolidate_prod: {e}")
+        raise
 
 
 def _build_expense_line_items(zoho_bill, zoho_products):

@@ -29,7 +29,6 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from apps.module.tally.models import ParentLedger, TallyConfig
-from apps.module.tally.views.config import parent_group_fields
 from apps.organizations.models import Organization, OrgMembership
 
 User = get_user_model()

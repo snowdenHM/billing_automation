@@ -334,3 +334,44 @@ def line_rate_from_payload(item, hsn_summary):
             if value >= 0:
                 return value
     return None
+
+
+def normalize_hsn(value, summary=None):
+    """An HSN or SAC code cleaned up to the digits actually printed.
+
+    Service invoices — IT, professional, transport — print a SAC rather
+    than an HSN, and they label the column differently every time:
+    "SAC", "SAC Code", "Service Accounting Code", sometimes with the
+    code wrapped in brackets inside the description. The reader returns
+    whatever it saw, so "SAC: 998313" and "SAC 9983" both arrived and
+    both failed to match anything downstream, which is what the client
+    saw as "SAC not detected".
+
+    Digits only, and only when there are at least four of them — an HSN
+    is 4, 6 or 8 digits and a SAC is 6, so a stray "1" from a serial
+    number column is not a code.
+
+    ``summary`` is the invoice's HSN/SAC summary table. When the line
+    itself states no code and the table has exactly one row, that row's
+    code is the line's code: a single-rate service bill states it once,
+    in the summary, and nowhere else.
+    """
+    digits = "".join(ch for ch in str(value or "") if ch.isdigit())
+    if len(digits) >= 4:
+        return digits[:16]
+
+    if summary:
+        codes = set()
+        for row in summary:
+            if not isinstance(row, dict):
+                continue
+            row_digits = "".join(
+                ch for ch in str(row.get("hsn") or row.get("hsn_sac") or "")
+                if ch.isdigit()
+            )
+            if len(row_digits) >= 4:
+                codes.add(row_digits[:16])
+        if len(codes) == 1:
+            return codes.pop()
+
+    return ""

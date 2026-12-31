@@ -14,6 +14,7 @@ from .views import (
     PartyDetailListView,
     PartyDetailView,
     ParentLedgerViewSet,
+    parent_ledgers_import,
     MasterAPIView,
     # Bill status
     update_bill_tally_sync_status,
@@ -132,6 +133,11 @@ urlpatterns = [
         path('config/gst-rate-mappings/save/', upsert_gst_rate_ledger_mappings, name='gst-rate-mappings-upsert'),
         path('config/gst-rate-mappings/<uuid:mapping_id>/delete/', delete_gst_rate_ledger_mapping, name='gst-rate-mappings-delete'),
         
+        # Group (parent ledger) master import from Tally. Declared
+        # before the router: its detail route would otherwise swallow
+        # "import" as a primary key.
+        path('parent-ledgers/import/', parent_ledgers_import, name='parent-ledgers-import'),
+
         # Other router URLs
         path('', include(router.urls)),
 
@@ -156,6 +162,7 @@ urlpatterns = [
 
         # Master API for capturing incoming Tally data
         path('masters/', MasterAPIView.as_view(), name='master-api'),
+
 
         # Function-based vendor bill endpoints
         path('vendor-bills/', vendor_bills_list, name='vendor-bills-list'),

@@ -45,6 +45,14 @@ DEFAULT_TALLY_CONFIG_PARENTS = {
     "discount_parents": ["Indirect Expenses"],
     "freight_parents": ["Indirect Expenses"],
     "round_off_parents": ["Indirect Expenses"],
+    # The combined groups, seeded the same way as the ones they replace
+    # so a new workspace opens configured rather than blank.
+    "gst_parents": ["Duties & Taxes"],
+    "purchase_expense_parents": [
+        "Purchase Accounts", "Direct Expenses", "Indirect Expenses",
+    ],
+    "adhoc_parents": ["Direct Expenses", "Indirect Expenses"],
+    "balance_sheet_parents": ["Sundry Creditors"],
 }
 
 

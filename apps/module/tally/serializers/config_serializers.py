@@ -82,6 +82,32 @@ def _scope(field, queryset):
 
 class TallyConfigSerializer(serializers.ModelSerializer):
     # Use PrimaryKeyRelatedField for ManyToMany relationships to avoid serialization issues
+    #
+    # The combined groups the client asked for: one GST group in place of
+    # the three per-tax ones, one Purchase & Expense group in place of
+    # two, and the Journal entry's own two. The groups they replace are
+    # still written and read, so a configuration saved before this change
+    # keeps working until the operator re-saves.
+    gst_parents = serializers.PrimaryKeyRelatedField(
+        many=True,
+        queryset=ParentLedger.objects.none(),
+        required=False
+    )
+    purchase_expense_parents = serializers.PrimaryKeyRelatedField(
+        many=True,
+        queryset=ParentLedger.objects.none(),
+        required=False
+    )
+    adhoc_parents = serializers.PrimaryKeyRelatedField(
+        many=True,
+        queryset=ParentLedger.objects.none(),
+        required=False
+    )
+    balance_sheet_parents = serializers.PrimaryKeyRelatedField(
+        many=True,
+        queryset=ParentLedger.objects.none(),
+        required=False
+    )
     igst_parents = serializers.PrimaryKeyRelatedField(
         many=True,
         queryset=ParentLedger.objects.none(),  # Will be set in __init__
@@ -213,6 +239,10 @@ class TallyConfigSerializer(serializers.ModelSerializer):
         source='tds_ledger_sales.name', read_only=True)
 
     # Read-only fields for displaying parent ledger names in response
+    gst_parent_names = serializers.SerializerMethodField()
+    purchase_expense_parent_names = serializers.SerializerMethodField()
+    adhoc_parent_names = serializers.SerializerMethodField()
+    balance_sheet_parent_names = serializers.SerializerMethodField()
     igst_parent_names = serializers.SerializerMethodField()
     cgst_parent_names = serializers.SerializerMethodField()
     sgst_parent_names = serializers.SerializerMethodField()
@@ -303,6 +333,8 @@ class TallyConfigSerializer(serializers.ModelSerializer):
             'id',
             'tally_product_allow_sync',
             # ManyToMany fields - now properly handled with PrimaryKeyRelatedField
+            'gst_parents', 'purchase_expense_parents',
+            'adhoc_parents', 'balance_sheet_parents',
             'igst_parents', 'cgst_parents', 'sgst_parents',
             'vendor_parents', 'chart_of_accounts_parents', 'chart_of_accounts_expense_parents',
             'tds_parents', 'payment_parents',
@@ -318,6 +350,8 @@ class TallyConfigSerializer(serializers.ModelSerializer):
             'freight_ledger_sales_name', 'round_off_ledger_sales_name',
             'tds_ledger_sales_name',
             # Read-only name fields for output
+            'gst_parent_names', 'purchase_expense_parent_names',
+            'adhoc_parent_names', 'balance_sheet_parent_names',
             'igst_parent_names', 'cgst_parent_names', 'sgst_parent_names',
             'vendor_parent_names', 'coa_parent_names', 'expense_coa_parent_names',
             'tds_parent_names', 'payment_parent_names',
@@ -337,6 +371,22 @@ class TallyConfigSerializer(serializers.ModelSerializer):
                            'cess_ledger_sales_name', 'discount_ledger_sales_name',
                            'freight_ledger_sales_name', 'round_off_ledger_sales_name',
                            'tds_ledger_sales_name']
+
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
+    def get_gst_parent_names(self, obj) -> List[str]:
+        return [parent.parent for parent in obj.gst_parents.all()]
+
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
+    def get_purchase_expense_parent_names(self, obj) -> List[str]:
+        return [parent.parent for parent in obj.purchase_expense_parents.all()]
+
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
+    def get_adhoc_parent_names(self, obj) -> List[str]:
+        return [parent.parent for parent in obj.adhoc_parents.all()]
+
+    @extend_schema_field(serializers.ListField(child=serializers.CharField()))
+    def get_balance_sheet_parent_names(self, obj) -> List[str]:
+        return [parent.parent for parent in obj.balance_sheet_parents.all()]
 
     @extend_schema_field(serializers.ListField(child=serializers.CharField()))
     def get_igst_parent_names(self, obj) -> List[str]:

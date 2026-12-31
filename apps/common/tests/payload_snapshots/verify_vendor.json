@@ -1,0 +1,95 @@
+{
+  "bill_date": "01-12-2026",
+  "bill_details": {
+    "bill_number": "VERIFY-1",
+    "company_id": "Verify Frozen Org",
+    "date": "01-12-2026",
+    "due_date": "15-12-2026",
+    "total_amount": 11800.0
+  },
+  "bill_no": "VERIFY-1",
+  "consolidate": false,
+  "consolidate_prod": [
+    {
+      "amount": 10000.0,
+      "cgst": 0.0,
+      "id": "<id>",
+      "igst": 1800.0,
+      "item_details": "all of it",
+      "item_id": "<id>",
+      "item_name": "Consolidated Items",
+      "original_items_count": 1,
+      "price": 10000.0,
+      "product_gst": "18%",
+      "quantity": 1,
+      "sgst": 0.0,
+      "tax_ledger": "Purchase 18%",
+      "tax_ledger_id": "<id>"
+    }
+  ],
+  "due_date": "15-12-2026",
+  "note": "a note",
+  "products": [
+    {
+      "amount": 10000.0,
+      "cgst": 0.0,
+      "igst": 1800.0,
+      "item_details": "A4 paper",
+      "item_id": "<id>",
+      "item_name": "Paper",
+      "price": 100.0,
+      "product_gst": "18%",
+      "quantity": 100,
+      "sgst": 0.0,
+      "tax_ledger": "Purchase 18%",
+      "tax_ledger_id": "<id>"
+    }
+  ],
+  "taxes": {
+    "cess": {
+      "amount": 0.0,
+      "ledger": "No Tax Ledger",
+      "ledger_id": null
+    },
+    "cgst": {
+      "amount": 0.0,
+      "ledger": "No Tax Ledger",
+      "ledger_id": null
+    },
+    "discount": {
+      "amount": 0.0,
+      "ledger": "No Tax Ledger",
+      "ledger_id": null
+    },
+    "freight": {
+      "amount": 0.0,
+      "ledger": "No Tax Ledger",
+      "ledger_id": null
+    },
+    "igst": {
+      "amount": 1800.0,
+      "ledger": "IGST 18%",
+      "ledger_id": "<id>"
+    },
+    "round_off": {
+      "amount": 0.4,
+      "ledger": "Round Off",
+      "ledger_id": "<id>"
+    },
+    "sgst": {
+      "amount": 0.0,
+      "ledger": "No Tax Ledger",
+      "ledger_id": null
+    }
+  },
+  "total_amount": 11800.0,
+  "vendor": {
+    "company": "",
+    "gst_in": "",
+    "id": "<id>",
+    "master_id": "",
+    "name": "Frozen Supplier",
+    "vendor_name": "Frozen Supplier"
+  },
+  "voucher_date": "02-12-2026"
+}

@@ -24,6 +24,20 @@ from ..models import (
 from ..serializers import party_default_fields
 
 
+# What each combined group replaced, in the order to fall back through.
+# Set by the client's December 2026 request: one GST group instead of
+# three, one Purchase & Expense group instead of two, and two new groups
+# for the Journal entry's own dropdowns.
+REPLACED_PARENT_GROUPS = {
+    "gst_parents": ("igst_parents", "cgst_parents", "sgst_parents"),
+    "purchase_expense_parents": (
+        "chart_of_accounts_parents", "chart_of_accounts_expense_parents",
+    ),
+    "adhoc_parents": ("chart_of_accounts_expense_parents",),
+    "balance_sheet_parents": ("vendor_parents",),
+}
+
+
 def parent_group_fields():
     """Every ParentLedger group on TallyConfig, read from the model.
 
@@ -327,6 +341,17 @@ class TallyConfigViewSet(viewsets.ModelViewSet):
                 return Response({"error": "No TallyConfig found for this organization"}, status=status.HTTP_404_NOT_FOUND)
 
             parent_ledgers = getattr(tally_config, parent_type).all()
+
+            # The combined groups replaced older ones. Until an
+            # organisation re-saves its configuration only the old group
+            # has rows, and answering "nothing configured" here would
+            # empty the dropdown this scopes.
+            if not parent_ledgers.exists():
+                for older in REPLACED_PARENT_GROUPS.get(parent_type, ()):  # noqa: B007
+                    fallback = getattr(tally_config, older).all()
+                    if fallback.exists():
+                        parent_ledgers = fallback
+                        break
 
             if not parent_ledgers.exists():
                 return Response(

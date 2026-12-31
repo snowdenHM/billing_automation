@@ -203,7 +203,8 @@ def statement_preview(request, org_id, statement_id):
 
 
 def _already_analysed(message):
-    """Analyze and Delete both close once a statement is analysed."""
+    """Analyze closes once a statement is analysed; re-running it would
+    duplicate every transaction. Delete stays open."""
     return Response(
         {"error": "Already analysed", "message": message,
          "error_code": "STATEMENT_ALREADY_ANALYSED"},
@@ -296,9 +297,10 @@ def statement_delete(request, org_id, statement_id):
             status=status.HTTP_409_CONFLICT,
         )
 
-    if statement.status == BankStatement.Status.ANALYSED:
-        return _already_analysed("An analysed statement cannot be deleted.")
-
+    # An analysed statement used to be undeletable. A wrongly analysed
+    # file then stayed for ever with no way out. The guard that matters is
+    # the one above: rows already in Tally cannot be taken back. Anything
+    # short of that goes, transactions included.
     statement.file.delete(save=False)
     statement.delete()
     return Response(status=status.HTTP_204_NO_CONTENT)

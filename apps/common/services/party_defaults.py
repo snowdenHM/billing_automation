@@ -282,3 +282,57 @@ def recall_zoho_party_account(*, organization, party):
     except Exception as exc:
         logger.warning("Could not recall Zoho party default (%s)", exc)
         return None
+
+
+def remember_party_inventory(*, organization, party, enable_inventory):
+    """Record how this party's bills should post: with stock items or not.
+
+    Correction 44. The organisation-wide "Inventory sync" switch was the
+    only answer available, and it is the wrong shape: a client buys
+    goods from some suppliers and services from others, and one switch
+    makes every bill wrong for half of them. The voucher carries its own
+    choice now, and this is where that choice becomes a rule — so the
+    next bill from the same supplier arrives already set.
+
+    Written on the same row as the party's default ledger and stock item
+    (``PartyLedgerDefault``), because it answers the same question:
+    "how do this party's bills normally post". ``None`` clears the rule.
+
+    Unlike the ledger half, this is NOT timid: the operator flipped a
+    switch on a voucher for this party, which is an unambiguous answer
+    on its own. Nothing here looks at ``source`` — a hand-set ledger and
+    a learned inventory rule coexist on one row without touching each
+    other.
+    """
+    if not (organization and party):
+        return None
+
+    try:
+        from apps.module.tally.models import PartyLedgerDefault
+
+        if enable_inventory is None:
+            # Clearing a rule that was never written would create a row
+            # remembering nothing, which the table refuses outright.
+            row = PartyLedgerDefault.objects.filter(
+                organization=organization, party=party,
+            ).first()
+            if row is None or row.inventory_enabled is None:
+                return row
+            row.inventory_enabled = None
+            row.save(update_fields=["inventory_enabled", "last_used_at"])
+            return row
+
+        row, created = PartyLedgerDefault.objects.get_or_create(
+            organization=organization, party=party,
+            defaults={
+                "inventory_enabled": enable_inventory,
+                "source": PartyLedgerDefault.Source.LEARNED,
+            },
+        )
+        if not created and row.inventory_enabled != enable_inventory:
+            row.inventory_enabled = enable_inventory
+            row.save(update_fields=["inventory_enabled", "last_used_at"])
+        return row
+    except Exception as exc:
+        logger.warning("Could not remember party inventory rule (%s)", exc)
+        return None

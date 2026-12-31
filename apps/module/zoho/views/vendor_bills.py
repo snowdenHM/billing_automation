@@ -1414,9 +1414,12 @@ def vendor_bill_verify_view(request, org_id, bill_id):
                                 created_count += 1
                                 logger.debug(f"vendor_bill_verify_view - Successfully created new product with ID: {new_product.id}")
                             except Exception as create_error:
-                                logger.debug(f"vendor_bill_verify_view - Error creating product: {create_error}")
-                                # Continue processing other products even if one fails
-                                continue
+                                # Skipping the line answered 200 with the
+                                # operator's row missing. Verify is one
+                                # transaction, so raising keeps the voucher
+                                # as it was and says the save failed.
+                                logger.error(f"vendor_bill_verify_view - Error creating product: {create_error}")
+                                raise
 
                     # DELETE products that were NOT in the request (removed by user)
                     products_to_delete = set(existing_products.keys()) - processed_product_ids
@@ -1473,8 +1476,12 @@ def vendor_bill_verify_view(request, org_id, bill_id):
                             logger.debug(f"vendor_bill_verify_view - Created new consolidated product {consolidated_product.id}")
 
                     except Exception as consolidate_error:
-                        logger.debug(f"vendor_bill_verify_view - Error processing consolidate_prod array: {consolidate_error}")
-                        # Don't fail the entire request, just log the error
+                        # The stored rows were deleted a few lines up.
+                        # Swallowing this committed that delete with nothing
+                        # to replace it; verify is one transaction, so
+                        # raising puts the operator's lines back.
+                        logger.error(f"vendor_bill_verify_view - Error processing consolidate_prod array: {consolidate_error}")
+                        raise
 
                 # Handle consolidation logic
                 consolidate_flag = zoho_bill_data.get('consolidate', False)

@@ -1274,10 +1274,26 @@ def get_vendor_bill_prompt():
     a service line that states only a lump sum — set "quantity" to 1
     and "price" to that amount, so the row still multiplies out instead
     of arriving with two blanks for somebody to fill in by hand.
-    "hsn" = the HSN/SAC code printed in that row. "unit" = the unit as
+    "hsn" = the HSN/SAC code printed in that row, DIGITS ONLY — strip
+    any label, brackets or punctuation, so "SAC: 998313" becomes
+    "998313". "unit" = the unit as
     printed. "gst_rate" = that line's GST rate as a PERCENTAGE NUMBER
     (5 for 5%, 18 for 18%, 0 for exempt). If you cannot tell, OMIT the
     key rather than guessing 0 — a wrong 0 removes tax that is due.
+
+    🔧 SERVICE BILLS CARRY A SAC, NOT AN HSN
+    A bill for IT services, professional fees, consultancy, transport,
+    rent or commission states a SAC — a Service Accounting Code, six
+    digits, always starting 99 (997212, 998313, 998314...). Put it in
+    exactly the same "hsn" field; there is no separate SAC field.
+    The column may be headed SAC, "SAC Code", "Service Accounting
+    Code", "HSN/SAC", "HSN/SAC Code" or "Accounting Code", and on many
+    service invoices the code is not in a column at all — it is printed
+    inside the description ("Professional Fees (SAC 998311)"), under
+    the line, or stated once near the GST summary as "SAC: 9983".
+    Look in all of those places before returning an empty "hsn".
+    If the bill states one SAC for the whole invoice rather than one
+    per line, put that SAC on EVERY line.
 
     📊 THE HSN/SAC SUMMARY TABLE — READ IT, IT IS AUTHORITATIVE
     Almost every GST tax invoice carries a summary table near the
@@ -1464,10 +1480,26 @@ def get_sales_bill_prompt():
     a service line that states only a lump sum — set "quantity" to 1
     and "price" to that amount, so the row still multiplies out instead
     of arriving with two blanks for somebody to fill in by hand.
-    "hsn" = the HSN/SAC code printed in that row. "unit" = the unit as
+    "hsn" = the HSN/SAC code printed in that row, DIGITS ONLY — strip
+    any label, brackets or punctuation, so "SAC: 998313" becomes
+    "998313". "unit" = the unit as
     printed. "gst_rate" = that line's GST rate as a PERCENTAGE NUMBER
     (5 for 5%, 18 for 18%, 0 for exempt). If you cannot tell, OMIT the
     key rather than guessing 0 — a wrong 0 removes tax that is due.
+
+    🔧 SERVICE BILLS CARRY A SAC, NOT AN HSN
+    A bill for IT services, professional fees, consultancy, transport,
+    rent or commission states a SAC — a Service Accounting Code, six
+    digits, always starting 99 (997212, 998313, 998314...). Put it in
+    exactly the same "hsn" field; there is no separate SAC field.
+    The column may be headed SAC, "SAC Code", "Service Accounting
+    Code", "HSN/SAC", "HSN/SAC Code" or "Accounting Code", and on many
+    service invoices the code is not in a column at all — it is printed
+    inside the description ("Professional Fees (SAC 998311)"), under
+    the line, or stated once near the GST summary as "SAC: 9983".
+    Look in all of those places before returning an empty "hsn".
+    If the bill states one SAC for the whole invoice rather than one
+    per line, put that SAC on EVERY line.
 
     📊 THE HSN/SAC SUMMARY TABLE — READ IT, IT IS AUTHORITATIVE
     Almost every GST tax invoice carries a summary table near the

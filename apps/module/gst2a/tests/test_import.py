@@ -336,7 +336,7 @@ class Gst2AApiTests(APITestCase):
         self.assertEqual(self._listed(), [])
         analysed = self._analyze(response.data["id"])
         self.assertEqual(analysed.status_code, status.HTTP_200_OK)
-        self.assertEqual(analysed.data["created"], 1)
+        self.assertEqual(analysed.data["rows"], 1)
         self.assertEqual([r["taxable_value"] for r in self._listed()], ["54075.00"])
 
     def _listed(self):
@@ -352,11 +352,29 @@ class Gst2AApiTests(APITestCase):
             reverse("gst2a:imports-delete", args=[self.org.id, import_id]),
         )
 
-    def test_an_analysed_report_cannot_be_analysed_again_or_deleted(self):
+    def test_an_analysed_report_cannot_be_analysed_again(self):
         import_id = self._upload().data["id"]
         self._analyze(import_id)
         self.assertEqual(self._analyze(import_id).status_code, status.HTTP_409_CONFLICT)
-        self.assertEqual(self._delete(import_id).status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(len(self._listed()), 1)
+
+    def test_an_analysed_report_can_still_be_deleted(self):
+        """A wrongly analysed report is not a life sentence."""
+        import_id = self._upload().data["id"]
+        self._analyze(import_id)
+        self.assertEqual(self._delete(import_id).status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(self._listed(), [])
+        self.assertFalse(Gst2ARow.objects.filter(organization=self.org).exists())
+
+    def test_a_report_whose_rows_are_posted_cannot_be_deleted(self):
+        import_id = self._upload().data["id"]
+        self._analyze(import_id)
+        row = Gst2ARow.objects.get(organization=self.org)
+        row.expense_bill = TallyExpenseBill.objects.create(
+            organization=self.org, file=None,
+        )
+        row.save(update_fields=["expense_bill"])
+        self.assertEqual(self._delete(import_id).status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(len(self._listed()), 1)
 
     def test_a_draft_report_can_be_deleted(self):

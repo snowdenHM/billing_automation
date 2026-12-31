@@ -196,7 +196,8 @@ class TallySalesAnalyzedBillSerializer(serializers.ModelSerializer):
             # ``round_off_debit_or_credit`` (only expense/payment models do).
             # Including it would crash serializer init → analyzed_bill=null.
             'round_off', 'round_off_taxes',
-            'gst_type', 'note', 'consolidate', 'products', 'created_at',
+            'gst_type', 'note', 'consolidate', 'enable_inventory',
+            'products', 'created_at',
             # Read-only: the currency and the rate a bill posts at are
             # written only by the forex endpoint, which freezes the rate
             # when the operator accepts it. Letting verify rewrite them

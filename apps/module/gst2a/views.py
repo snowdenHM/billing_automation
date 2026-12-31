@@ -183,9 +183,11 @@ def gst2a_import_analyze(request, org_id, import_id):
         )
     import_obj.status = Gst2AImport.Status.IMPORTED
     import_obj.save(update_fields=["status"])
+    # The rows were stored at upload; Analyze only lists them. "created"
+    # would read as new rows on a screen that shows the same figure again.
     return Response({
         **Gst2AImportSerializer(import_obj).data,
-        "created": import_obj.rows.count(),
+        "rows": import_obj.rows.count(),
     })
 
 
@@ -206,11 +208,6 @@ def gst2a_import_delete(request, org_id, import_id):
         return Response(
             {"error": f"{posted} row(s) already posted as vouchers."},
             status=status.HTTP_400_BAD_REQUEST,
-        )
-    if import_obj.status == Gst2AImport.Status.IMPORTED:
-        return Response(
-            {"error": "An analysed report cannot be deleted."},
-            status=status.HTTP_409_CONFLICT,
         )
     # Django drops the row but not the stored file.
     if import_obj.file:

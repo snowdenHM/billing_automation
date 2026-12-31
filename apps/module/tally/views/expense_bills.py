@@ -321,11 +321,19 @@ def process_expense_analysis_data(bill, json_data, organization):
                 analyzed_bill.sgst = sgst_val
                 analyzed_bill.tds = tds_val
                 # Analysis reads TDS only, so a TCS picked before this
-                # re-analysis no longer describes the amount.
+                # re-analysis no longer describes the amount, and neither
+                # does the TCS ledger. It falls back to the configured TDS
+                # ledger instead of an empty box: a voucher carrying a TDS
+                # figure with no ledger is refused by the sync as
+                # unbalanced, and the operator is not told which box to
+                # fill.
                 if analyzed_bill.tds_tcs_type == "TCS":
+                    _config = TallyConfig.objects.filter(
+                        organization=organization,
+                    ).first()
                     analyzed_bill.tds_tcs_type = "TDS"
                     analyzed_bill.tcs_rate = None
-                    analyzed_bill.tds_taxes = None
+                    analyzed_bill.tds_taxes = _config.tds_ledger if _config else None
                     analyzed_bill.tds_debit_or_credit = "credit"
                 analyzed_bill.total = total_val
                 analyzed_bill.igst_taxes = igst_tax_ledger

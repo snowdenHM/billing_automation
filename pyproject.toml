@@ -26,4 +26,20 @@ dependencies = [
     "python-dotenv>=1.1.1",
     "redis>=6.4.0",
     "requests>=2.32.4",
+    "sentry-sdk>=2.20.0",
 ]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+exclude = ["**/migrations/*"]
+
+[tool.ruff.lint]
+# Deliberately narrow. These are the rules that catch real defects in
+# this codebase: undefined names (the Zoho sync broke on one), unused
+# imports, and the bare-except family that hid a data-losing failure.
+select = ["F", "E9", "E7", "B904", "B006"]
+ignore = ["F403", "F405"]
+
+[tool.ruff.lint.per-file-ignores]
+"config/settings/*.py" = ["F401"]

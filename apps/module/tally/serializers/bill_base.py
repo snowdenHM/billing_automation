@@ -121,7 +121,15 @@ class BaseTallyBillSerializer(serializers.ModelSerializer):
         """
         if not hasattr(obj, "_cached_header"):
             manager = getattr(obj, "analysed_headers", None)
-            obj._cached_header = manager.first() if manager is not None else None
+            # ``.all()`` rather than ``.first()``: first() re-orders by pk
+            # on a model with no Meta ordering, which clones the queryset
+            # and so ignores the list's prefetch — one query per row, plus
+            # one more for every relation read off the header. ``.all()``
+            # is served straight from the prefetch cache. At most one
+            # header exists per bill (unique constraint on selected_bill),
+            # so taking the first row is the same row either way.
+            rows = list(manager.all()) if manager is not None else []
+            obj._cached_header = rows[0] if rows else None
         return obj._cached_header
 
     def get_vendor_name(self, obj):
@@ -197,10 +205,7 @@ class BaseTallyBillSerializer(serializers.ModelSerializer):
         Today until the voucher is dated, which is what the detail page
         and the sync payload both do, so all three agree.
         """
-        header = getattr(obj, "analysed_headers", None)
-        if header is None:
-            return None
-        row = header.first()
+        row = self._header(obj)
         if row is None:
             return None
         return getattr(row, "voucher_date", None) or timezone.localdate()

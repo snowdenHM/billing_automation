@@ -1,7 +1,9 @@
 from pathlib import Path
 
-import environ
+import logging
 import os
+
+import environ
 
 # ------------------------------------------------------------
 # Paths & env
@@ -876,3 +878,35 @@ BILL_DOCUMENT_VALIDATION_ENABLED = env.bool(
 BILL_DOCUMENT_VALIDATION_MIN_CONFIDENCE = env.float(
     "BILL_DOCUMENT_VALIDATION_MIN_CONFIDENCE", default=0.7,
 )
+# ------------------------------------------------------------
+# Error reporting
+# ------------------------------------------------------------
+# Without this, a production failure was visible only when a client sent
+# a screenshot of the toast. Enabled by setting SENTRY_DSN; with no DSN
+# nothing is sent and nothing is imported, so a deployment that does not
+# want it carries no agent at all.
+#
+# send_default_pii stays off: bills carry supplier names, GSTINs and
+# amounts, and that data belongs in the database, not in an error tracker.
+SENTRY_DSN = env.str("SENTRY_DSN", default="")
+if SENTRY_DSN:
+    try:
+        import sentry_sdk
+        from sentry_sdk.integrations.django import DjangoIntegration
+        from sentry_sdk.integrations.logging import LoggingIntegration
+
+        sentry_sdk.init(
+            dsn=SENTRY_DSN,
+            integrations=[
+                DjangoIntegration(),
+                LoggingIntegration(level=logging.INFO, event_level=logging.ERROR),
+            ],
+            environment=env.str("SENTRY_ENVIRONMENT", default="production"),
+            release=env.str("SENTRY_RELEASE", default=""),
+            traces_sample_rate=env.float("SENTRY_TRACES_SAMPLE_RATE", default=0.0),
+            send_default_pii=False,
+        )
+    except ImportError:  # pragma: no cover - the package is optional
+        import warnings
+
+        warnings.warn("SENTRY_DSN is set but sentry-sdk is not installed.")

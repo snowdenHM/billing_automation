@@ -7,15 +7,17 @@ import logging
 from django.shortcuts import get_object_or_404
 from drf_spectacular.utils import extend_schema, OpenApiParameter
 from drf_spectacular.openapi import OpenApiTypes
+from django.db import transaction
 from rest_framework import viewsets, status
-from rest_framework.decorators import action
+from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 
+from apps.common.utils import get_organization_from_request
 from apps.organizations.models import Organization
 
 from ..models import Ledger, ParentLedger, TallyConfig
 from ..serializers import ParentLedgerSerializer, LedgerSerializer
-from .config import parent_group_fields
+from .config import REPLACED_PARENT_GROUPS, parent_group_fields
 from .helpers import NoPagination, OrganizationAPIKeyOrBearerToken
 
 logger = logging.getLogger(__name__)
@@ -94,6 +96,16 @@ class ParentLedgerViewSet(viewsets.ReadOnlyModelViewSet):
 
             parent_ledgers = getattr(tally_config, parent_type).all()
 
+            # Same fallback as the configs/ledgers copy of this endpoint:
+            # a combined group that has not been saved yet reads from the
+            # groups it replaced.
+            if not parent_ledgers.exists():
+                for older in REPLACED_PARENT_GROUPS.get(parent_type, ()):
+                    fallback = getattr(tally_config, older).all()
+                    if fallback.exists():
+                        parent_ledgers = fallback
+                        break
+
             if not parent_ledgers.exists():
                 return Response(
                     {
@@ -157,3 +169,133 @@ class ParentLedgerViewSet(viewsets.ReadOnlyModelViewSet):
             return Response(
                 {"error": f"Error retrieving ledgers: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
+
+
+# ---------------------------------------------------------------------------
+# Correction 44: import Tally's groups (parent ledgers)
+# ---------------------------------------------------------------------------
+#
+# The ledger import already creates a ParentLedger row for whatever a
+# ledger names as its parent, but that only ever yields the groups some
+# ledger happens to sit under, with no nature attached. Tally's own
+# group master carries both, and the nature — Assets, Liabilities,
+# Income, Expenses — is what separates a balance-sheet group from an
+# expense one. Only two fields are taken, which is all the connector
+# sends and all anything here reads.
+
+_NATURES = {
+    "assets": "Assets",
+    "asset": "Assets",
+    "liabilities": "Liabilities",
+    "liability": "Liabilities",
+    "income": "Income",
+    "revenue": "Income",
+    "expenses": "Expenses",
+    "expense": "Expenses",
+}
+
+
+def _normalise_nature(value):
+    """Tally's nature spelled the way the rest of the app expects it."""
+    text = str(value or "").strip()
+    return _NATURES.get(text.lower(), text)[:64]
+
+
+@extend_schema(
+    summary="Import parent ledgers (groups) from Tally",
+    description=(
+        "Body shape:\n\n"
+        "```json\n"
+        '{"GROUP": [{"GroupName": "Sundry Creditors",\n'
+        '            "NatureOfGroup": "Liabilities"}]}\n'
+        "```\n\n"
+        "A bare list is accepted too. Rows are matched on group name "
+        "within the organisation, so re-sending the whole group master "
+        "updates rather than duplicates."
+    ),
+    tags=["Tally · Master Sync"],
+)
+@api_view(["POST"])
+@permission_classes([OrganizationAPIKeyOrBearerToken])
+def parent_ledgers_import(request, org_id):
+    organization = get_organization_from_request(request, org_id)
+    if not organization:
+        return Response(
+            {"success": False, "error": "Could not determine organization for this request."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    data = request.data
+    if isinstance(data, dict):
+        rows = data.get("GROUP") or data.get("GROUPS") or data.get("PARENTLEDGER") or []
+    elif isinstance(data, list):
+        rows = data
+    else:
+        rows = []
+
+    if not isinstance(rows, list) or not rows:
+        return Response(
+            {
+                "success": False,
+                "error": 'No group data provided. Expected {"GROUP": [...]} or a list.',
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    created, updated, failed = [], [], []
+
+    for index, entry in enumerate(rows, start=1):
+        if not isinstance(entry, dict):
+            failed.append({"index": index, "error": "Entry is not an object"})
+            continue
+
+        name = ""
+        for key in ("GroupName", "Group_Name", "Name", "Parent"):
+            name = str(entry.get(key) or "").strip()
+            if name:
+                break
+        if not name:
+            failed.append({"index": index, "error": "Missing GroupName"})
+            continue
+
+        nature = ""
+        for key in ("NatureOfGroup", "Nature_Of_Group", "Nature", "PrimaryGroup"):
+            nature = _normalise_nature(entry.get(key))
+            if nature:
+                break
+
+        # A savepoint per row, for the same reason the stock-item import
+        # has one: a single bad group must not discard the batch.
+        try:
+            with transaction.atomic():
+                row = ParentLedger.objects.filter(
+                    organization=organization, parent__iexact=name,
+                ).first()
+                if row is None:
+                    row = ParentLedger.objects.create(
+                        organization=organization, parent=name[:255], nature=nature,
+                    )
+                    created.append({"id": str(row.id), "name": row.parent, "nature": row.nature})
+                else:
+                    # Only fill a nature we do not already hold; an import
+                    # that arrives without one must not blank it.
+                    if nature and row.nature != nature:
+                        row.nature = nature
+                        row.save(update_fields=["nature", "updated_at"])
+                    updated.append({"id": str(row.id), "name": row.parent, "nature": row.nature})
+        except Exception as exc:
+            logger.exception("Parent ledger import failed for %r", name)
+            failed.append({"index": index, "name": name, "error": str(exc)})
+
+    return Response(
+        {
+            "success": True,
+            "created_count": len(created),
+            "updated_count": len(updated),
+            "failed_count": len(failed),
+            "created": created,
+            "updated": updated,
+            "failed": failed[:10],
+        },
+        status=status.HTTP_207_MULTI_STATUS if failed else status.HTTP_201_CREATED,
+    )

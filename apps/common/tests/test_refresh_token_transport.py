@@ -7,6 +7,7 @@ the token out of the cookie through the refresh endpoint.
 """
 
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
@@ -20,6 +21,11 @@ User = get_user_model()
 class RefreshTokenTransportTests(APITestCase):
 
     def setUp(self):
+        # The login throttle counts per IP in the shared cache, which
+        # outlives a single test case. Any earlier test that logged in
+        # from the test client spends this case's budget, so without
+        # this the whole file passes alone and 429s in suite order.
+        cache.clear()
         self.password = "x-test-pass-123"
         self.user = User.objects.create_user(
             email="transport@auth.test", password=self.password,

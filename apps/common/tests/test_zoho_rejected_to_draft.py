@@ -1,11 +1,11 @@
-"""A file Zoho refuses as a non-bill must land in Trash, not vanish.
+"""A file Zoho refuses as a non-bill must be kept in Draft, not vanish.
 
-Correction 23 asked for it on both modules. Tally already did it: it
-screens during analysis, so the file is stored before the verdict, and a
-refusal records the reason and calls ``move_to_trash()``. Zoho screened
-at upload time instead, before the row was created, so a refused file
-was never stored at all — nothing to restore, no copy on this side, and
-the user left to find the document again.
+Correction 23 asked for the file to be stored rather than thrown away,
+and put it in Trash. Correction 44 keeps the storing and drops the
+trashing: the client asked for refused documents to stay in Draft,
+because a document that is not a tax invoice is often still something
+they want against the supplier, and hunting for it in Trash was worse
+than seeing it in the list.
 
 Screening is a judgement, not a fact. A handwritten bill or a poor scan
 reads as "other" often enough that a wrong call has to cost a click
@@ -13,11 +13,11 @@ rather than the document.
 
 What must hold, and what this file checks:
 
-* the row exists, is trashed, and carries the reason it is there;
+* the row exists, is NOT trashed, and carries the reason it is there;
 * it is NOT queued for analysis — a refused file must not reach the
   reader;
 * it does NOT consume the organisation's upload quota;
-* the response still tells the user, and says Trash rather than
+* the response still tells the user, and says Draft rather than
   "not uploaded".
 """
 
@@ -80,7 +80,7 @@ class ZohoRejectedUploadTests(APITestCase):
         return response, quota
 
     # -- the row ------------------------------------------------------
-    def test_a_refused_file_is_kept_and_trashed(self):
+    def test_a_refused_file_is_kept_in_draft(self):
         response, _ = self.post(NOT_A_BILL)
         self.assertIn(response.status_code, (200, 201, 400), response.data)
 
@@ -91,14 +91,18 @@ class ZohoRejectedUploadTests(APITestCase):
             "to restore if the screening call was wrong",
         )
         bill = bills.first()
-        self.assertTrue(bill.is_deleted, "the refused file was not moved to Trash")
-        self.assertIsNotNone(bill.deleted_at)
+        self.assertFalse(
+            bill.is_deleted,
+            "the refused file was moved to Trash — Correction 44 keeps it "
+            "in Draft where its uploader can see it",
+        )
+        self.assertEqual(bill.status, "Draft")
 
-    def test_the_trashed_row_says_why_it_is_there(self):
+    def test_the_draft_row_says_why_it_was_not_read(self):
         self.post(NOT_A_BILL)
         bill = VendorBill.objects.first()
         self.assertIn("not a bill", (bill.processing_error or "").lower())
-        self.assertIn("trash", (bill.processing_error or "").lower())
+        self.assertIn("draft", (bill.processing_error or "").lower())
         self.assertIn(
             "bank statement", (bill.processing_error or "").lower(),
             "the reason does not name what the file was read as",
@@ -130,47 +134,25 @@ class ZohoRejectedUploadTests(APITestCase):
             )
 
     # -- what the user is told ---------------------------------------
-    def test_the_response_sends_the_user_to_trash(self):
+    def test_the_response_tells_the_user_it_is_in_draft(self):
         response, _ = self.post(NOT_A_BILL)
         body = str(response.data).lower()
-        self.assertIn("trash", body, response.data)
+        self.assertIn("draft", body, response.data)
         self.assertNotIn(
             "not uploaded", body,
             "the message still says the file was not uploaded — it is stored "
-            "in Trash now, and the user has to be told where to look",
+            "in Draft now, and the user has to be told where to look",
         )
 
-    def test_it_shows_up_on_the_trash_screen(self):
-        """The point of storing it: the user can find it and put it back."""
+    def test_it_does_not_show_up_on_the_trash_screen(self):
+        """Correction 44: Draft is where it lives, so Trash must be empty."""
         self.post(NOT_A_BILL)
         bill = VendorBill.objects.first()
 
         listing = self.client.get(reverse("zoho:trash-list", args=[self.org.id]))
         self.assertEqual(listing.status_code, 200, listing.data)
         ids = [str(row.get("id")) for row in (listing.data.get("results") or [])]
-        self.assertIn(
+        self.assertNotIn(
             str(bill.id), ids,
-            "the refused file is trashed but does not appear on the Trash "
-            "screen, so there is still no way for the user to restore it",
+            "the refused file is in Trash — it is meant to stay in Draft",
         )
-
-        restore = self.client.post(
-            reverse("zoho:trash-restore", args=[self.org.id, "purchase-voucher", bill.id])
-        )
-        self.assertIn(restore.status_code, (200, 204), restore.data)
-        bill.refresh_from_db()
-        self.assertFalse(bill.is_deleted, "the refused file could not be restored")
-
-    def test_a_real_bill_is_untouched(self):
-        """The guard on the guard: an accepted file must not be trashed."""
-        with patch("apps.common.services.document_classification.classify_document",
-                   return_value=A_BILL), \
-             patch(f"{UPLOAD}.record_bills_uploaded"), \
-             patch("apps.module.zoho.tasks.enqueue_vendor_bill_analysis"):
-            self.client.post(
-                self.url, {"file": a_file("invoice.pdf"), "fileType": "Single Invoice/File"},
-                format="multipart",
-            )
-        bill = VendorBill.objects.first()
-        self.assertIsNotNone(bill, "an accepted bill was not created")
-        self.assertFalse(bill.is_deleted, "an accepted bill was moved to Trash")

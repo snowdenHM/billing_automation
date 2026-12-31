@@ -514,6 +514,9 @@ def bills_upload_base(
     # whose analysis is triggered by the split task after per-page
     # rendering, so the after-commit callback must SKIP them.
     async_pdf_bill_ids = set()
+    # Bills stored but deliberately left unanalysed — exact duplicates.
+    # Same role as ``async_pdf_bill_ids``: the enqueue step skips them.
+    skipped_analysis_bill_ids = set()
 
     try:
         from django.core.files.storage import default_storage
@@ -563,9 +566,32 @@ def bills_upload_base(
                         ),
                     })
                     logger.info(
-                        "Exact-duplicate detected for %s (hash=%s) — skipping upload",
+                        "Exact-duplicate detected for %s (hash=%s) — "
+                        "stored in Draft, not analysed",
                         uploaded_file.name, content_hash[:12],
                     )
+                    # Correction 44: the file used to be dropped here, so
+                    # the operator saw a warning and no row — which read as
+                    # "the upload failed" and had them hunting for a bill
+                    # that was never stored. It is kept in Draft now, with
+                    # the reason on it, and simply not analysed: no model
+                    # call is spent on bytes already read once, and the
+                    # operator can delete it or press Retry themselves.
+                    duplicate_bill = bill_model.objects.create(
+                        file=uploaded_file,
+                        file_type=file_type,
+                        organization=organization,
+                        uploaded_by=request.user,
+                        content_hash=content_hash,
+                        processing_error=(
+                            "Duplicate of a bill already uploaded — "
+                            "left in Draft, not analysed."
+                        ),
+                    )
+                    if duplicate_bill.file:
+                        uploaded_file_paths.append(duplicate_bill.file.name)
+                    created_bills.append(duplicate_bill)
+                    skipped_analysis_bill_ids.add(str(duplicate_bill.id))
                     continue
 
                 # NOTE: document screening (is this actually a bill?) used
@@ -643,11 +669,17 @@ def bills_upload_base(
 
             # Inside the atomic block: a rollback must un-count these
             # bills along with the rows themselves.
-            record_bills_uploaded(organization, len(created_bills))
+            # Duplicates are stored but never read, so they must not
+            # spend a bill off the organisation's plan.
+            record_bills_uploaded(
+                organization,
+                len(created_bills) - len(skipped_analysis_bill_ids),
+            )
 
             bill_ids_to_enqueue = [
                 str(b.id) for b in created_bills
                 if str(b.id) not in async_pdf_bill_ids
+                and str(b.id) not in skipped_analysis_bill_ids
             ]
 
             def _enqueue_after_commit():

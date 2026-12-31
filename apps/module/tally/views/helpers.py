@@ -13,6 +13,7 @@ from rest_framework.response import Response
 from apps.common.permissions import OrganizationAPIKeyOrBearerToken  # noqa: F401 – re-exported
 from apps.common.utils import normalize_company_name, calculate_string_similarity
 from apps.common.converters import safe_decimal, safe_float_convert, safe_int_convert
+from apps.common.services.line_gst import normalize_hsn
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,24 @@ def _gstin_pan(gstin):
     value = re.sub(r"\s+", "", str(gstin or "")).upper()
     return value[2:12] if _GSTIN_RE.match(value) else None
 
+
+def parent_group(tally_config, name, *replaced):
+    """The configured group, or the older group it replaced.
+
+    The client asked for one GST group in place of three and one
+    Purchase & Expense group in place of two. An organisation that has
+    not re-saved its configuration since still has only the old groups
+    filled, and reading the new one alone would empty every dropdown and
+    every auto-pick those groups scope. First one with rows wins.
+    """
+    rel = getattr(tally_config, name)
+    if rel.exists():
+        return rel
+    for older in replaced:
+        alternative = getattr(tally_config, older, None)
+        if alternative is not None and alternative.exists():
+            return alternative
+    return rel
 
 def find_tally_vendor_ledger(company_name, organization, vendor_gst=None,
                              similarity_threshold=0.70, use_config_threshold=False,
@@ -423,7 +442,12 @@ def find_tally_tax_ledger(organization, igst_val, cgst_val, sgst_val,
 
         # --- Expense COA: Indirect Expenses etc. (expense bills) ---
         if ledger_type == 'expense_coa':
-            parents = tally_config.chart_of_accounts_expense_parents.all()
+            # A Journal line posts to the Adhoc group now; the expense
+            # chart of accounts is what it used before.
+            parents = parent_group(
+                tally_config, 'adhoc_parents',
+                'chart_of_accounts_expense_parents',
+            ).all()
             if not parents.exists():
                 return None
             ledgers = Ledger.objects.filter(organization=organization, parent__in=parents)
@@ -435,9 +459,12 @@ def find_tally_tax_ledger(organization, igst_val, cgst_val, sgst_val,
 
         # --- Bill-level GST ledgers (Duties & Taxes) ---
         gst_config = {
-            'igst': (igst_val, cgst_val, sgst_val, tally_config.igst_parents, 'igst'),
-            'cgst': (cgst_val, igst_val, sgst_val, tally_config.cgst_parents, 'cgst'),
-            'sgst': (sgst_val, igst_val, cgst_val, tally_config.sgst_parents, 'sgst'),
+            'igst': (igst_val, cgst_val, sgst_val,
+                     parent_group(tally_config, 'gst_parents', 'igst_parents'), 'igst'),
+            'cgst': (cgst_val, igst_val, sgst_val,
+                     parent_group(tally_config, 'gst_parents', 'cgst_parents'), 'cgst'),
+            'sgst': (sgst_val, igst_val, cgst_val,
+                     parent_group(tally_config, 'gst_parents', 'sgst_parents'), 'sgst'),
         }
 
         for _key, (primary, other1, other2, parent_rel, keyword) in gst_config.items():
@@ -486,7 +513,10 @@ def find_tally_tax_ledger(organization, igst_val, cgst_val, sgst_val,
 
         # Fallback: any available tax parent
         all_parents = set()
-        for rel in [tally_config.igst_parents, tally_config.cgst_parents, tally_config.sgst_parents]:
+        for rel in [
+            tally_config.gst_parents, tally_config.igst_parents,
+            tally_config.cgst_parents, tally_config.sgst_parents,
+        ]:
             all_parents.update(rel.all())
 
         if all_parents:
@@ -614,7 +644,7 @@ def consolidated_line_extras(row, organization):
     """
     return {
         "unit": str(row.get("unit") or "")[:24],
-        "hsn": str(row.get("hsn") or "")[:16],
+        "hsn": normalize_hsn(row.get("hsn")),
         "discount": abs(safe_decimal(row.get("discount"), Decimal("0"))),
         "cgst_ledger": ledger_by_id(row.get("cgst_ledger"), organization),
         "sgst_ledger": ledger_by_id(row.get("sgst_ledger"), organization),
@@ -655,15 +685,35 @@ def find_or_create_tally_tax_ledger(ledger_name, tax_type, organization):
             # {IGST,CGST,SGST} silently landed under "Duties & Taxes".
             key = (tax_type or '').strip().upper()
             type_map = {
-                'IGST': tally_config.igst_parents,
-                'CGST': tally_config.cgst_parents,
-                'SGST': tally_config.sgst_parents,
+                # A tuple means "this group, else that one".
+                #
+                # This map decides where a ledger created on the fly is
+                # PLACED, which is not the same question as which ledgers
+                # a dropdown offers. The combined groups are deliberately
+                # second here: a combined group holds every member of the
+                # groups it replaced, and the first member wins, so
+                # putting it first moved new purchase ledgers from
+                # Purchase Accounts to whichever group sorts first. An
+                # organisation that configured the old groups keeps
+                # exactly the placement it has today; one that has only
+                # the combined group still gets a sensible home.
+                'IGST': (tally_config.igst_parents, tally_config.gst_parents),
+                'CGST': (tally_config.cgst_parents, tally_config.gst_parents),
+                'SGST': (tally_config.sgst_parents, tally_config.gst_parents),
                 'TDS': tally_config.tds_parents,
                 'ROUND_OFF': tally_config.round_off_parents,
                 'ROUNDOFF': tally_config.round_off_parents,
-                'COA': tally_config.chart_of_accounts_parents,
-                'CHART_OF_ACCOUNTS': tally_config.chart_of_accounts_parents,
-                'PURCHASE': tally_config.chart_of_accounts_parents,
+                'COA': (tally_config.chart_of_accounts_parents,
+                        tally_config.purchase_expense_parents),
+                'CHART_OF_ACCOUNTS': (tally_config.chart_of_accounts_parents,
+                                      tally_config.purchase_expense_parents),
+                'PURCHASE': (tally_config.chart_of_accounts_parents,
+                             tally_config.purchase_expense_parents),
+                # A Journal entry's own two dropdowns.
+                'ADHOC': (tally_config.chart_of_accounts_expense_parents,
+                          tally_config.adhoc_parents),
+                'BALANCE_SHEET': (tally_config.vendor_parents,
+                                  tally_config.balance_sheet_parents),
                 # Sales lines belong to the revenue accounts, not the
                 # purchase ones; without this a sales ledger created on
                 # the fly lands under Purchase Accounts.

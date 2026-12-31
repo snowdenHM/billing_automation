@@ -227,7 +227,7 @@ def store_invoices(import_obj, parsed):
                 organization=organization,
                 invoice_key=invoice["invoice_key"],
                 rate=line["rate"],
-            ).first()
+            ).select_related("source_import").first()
             if existing and existing.bill is not None:
                 locked += 1
                 continue

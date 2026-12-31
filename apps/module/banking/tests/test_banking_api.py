@@ -180,19 +180,49 @@ class BankingApiTests(BankingFixture):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
         return response.data["id"]
 
-    def test_an_analysed_statement_cannot_be_analysed_again_or_deleted(self):
+    def test_an_analysed_statement_cannot_be_analysed_again(self):
         statement_id = self._uploaded()
         analyze = self._url("statement-analyze", statement_id=statement_id)
         self.assertEqual(
             self.client.post(analyze, {"column_map": MAP}, format="json").status_code,
             status.HTTP_200_OK,
         )
-        for response in (
-            self.client.post(analyze, {"column_map": MAP}, format="json"),
-            self.client.delete(self._url("statement-delete", statement_id=statement_id)),
-        ):
-            self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
-            self.assertEqual(response.data["error_code"], "STATEMENT_ALREADY_ANALYSED")
+        again = self.client.post(analyze, {"column_map": MAP}, format="json")
+        self.assertEqual(again.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(again.data["error_code"], "STATEMENT_ALREADY_ANALYSED")
+        self.assertEqual(
+            BankTransaction.objects.filter(statement_id=statement_id).count(), 5,
+        )
+
+    def test_an_analysed_statement_can_still_be_deleted(self):
+        """A wrongly analysed statement is not a life sentence."""
+        statement_id = self._uploaded()
+        self.client.post(
+            self._url("statement-analyze", statement_id=statement_id),
+            {"column_map": MAP}, format="json",
+        )
+        response = self.client.delete(
+            self._url("statement-delete", statement_id=statement_id),
+        )
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(
+            BankTransaction.objects.filter(statement_id=statement_id).exists(),
+        )
+
+    def test_a_statement_with_a_posted_row_cannot_be_deleted(self):
+        statement_id = self._uploaded()
+        self.client.post(
+            self._url("statement-analyze", statement_id=statement_id),
+            {"column_map": MAP}, format="json",
+        )
+        BankTransaction.objects.filter(statement_id=statement_id).update(
+            tally_synced=True,
+        )
+        response = self.client.delete(
+            self._url("statement-delete", statement_id=statement_id),
+        )
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(response.data["error_code"], "STATEMENT_HAS_SYNCED_ROWS")
         self.assertEqual(
             BankTransaction.objects.filter(statement_id=statement_id).count(), 5,
         )

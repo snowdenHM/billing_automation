@@ -3,7 +3,7 @@
 import logging
 
 from django.db import transaction as db_transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.db.models.functions import Coalesce
 from django.http import HttpResponse
 from django.utils import timezone
@@ -100,6 +100,17 @@ def transactions_list(request, org_id):
     voucher_type = (request.query_params.get("voucher_type") or "").strip()
     if voucher_type:
         queryset = queryset.filter(voucher_type__iexact=voucher_type)
+
+    # The same box the GST Transactions screen has: what the statement
+    # printed, plus the ledger the operator picked, so a row can be found
+    # by either.
+    search = (request.query_params.get("search") or "").strip()
+    if search:
+        queryset = queryset.filter(
+            Q(description__icontains=search)
+            | Q(ledger__name__icontains=search)
+            | Q(bank_ledger__name__icontains=search)
+        )
 
     rows = list(queryset)
     # A bank charge is also an invoice in GSTR-2A. Mark the overlap on

@@ -401,6 +401,12 @@ class ParentLedger(BaseOrgModel):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False, unique=True)
     parent = models.CharField(max_length=255, blank=True, null=True)
 
+    # Tally's "Nature of Group" — Assets, Liabilities, Income or
+    # Expenses — imported alongside the group name. Blank for groups
+    # that reached us before the import carried it, and for groups
+    # created from Bill Munshi's own quick-add flow.
+    nature = models.CharField(max_length=64, blank=True, default="", db_index=True)
+
     # Sync tracking (see docs/tally-master-sync.md).
     # ``source=tally`` records come from Tally imports and are already
     # in sync by definition; ``source=billmunshi`` records are created
@@ -525,6 +531,43 @@ class TallyConfig(BaseOrgModel):
     """
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False, unique=True)
     tally_product_allow_sync = models.BooleanField(default=False)
+    # One GST group for all three taxes, asked for by the client: the
+    # three separate groups were always set to the same thing (Duties &
+    # Taxes) and the operator had to say it three times. The old three
+    # stay as a fallback so an organisation that has not re-saved its
+    # configuration keeps the scoping it has today.
+    gst_parents = models.ManyToManyField(
+        'ParentLedger',
+        blank=True,
+        related_name="gst_tally_configs",
+        verbose_name="GST Parent Ledgers",
+        db_table='tally_config_gst_parents'
+    )
+    # Purchase and expense accounts in one group, for the purchase bill
+    # and the payment voucher. Same fallback rule as above.
+    purchase_expense_parents = models.ManyToManyField(
+        'ParentLedger',
+        blank=True,
+        related_name="purchase_expense_tally_configs",
+        verbose_name="Purchase & Expense Parent Ledgers",
+        db_table='tally_config_purchase_expense_parents'
+    )
+    # What a Journal entry's line items may post to.
+    adhoc_parents = models.ManyToManyField(
+        'ParentLedger',
+        blank=True,
+        related_name="adhoc_tally_configs",
+        verbose_name="Adhoc Items Parent Ledgers",
+        db_table='tally_config_adhoc_parents'
+    )
+    # What a Journal entry's Paid/Payable row may post to.
+    balance_sheet_parents = models.ManyToManyField(
+        'ParentLedger',
+        blank=True,
+        related_name="balance_sheet_tally_configs",
+        verbose_name="Balance Sheet Items Parent Ledgers",
+        db_table='tally_config_balance_sheet_parents'
+    )
     igst_parents = models.ManyToManyField(
         'ParentLedger',
         blank=True,
@@ -1161,6 +1204,20 @@ class TallyVendorAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
     consolidate = models.BooleanField(
         default=False,
         help_text="If True, sync as single consolidated line item. If False, sync all individual line items."
+    )
+
+    # Correction 44: inventory sync is chosen per voucher, not once for
+    # the whole organisation. ``None`` means "no choice made here" and
+    # the organisation's ``TallyConfig.tally_product_allow_sync`` still
+    # decides, so every bill posted before this field existed keeps
+    # posting exactly as it did.
+    enable_inventory = models.BooleanField(
+        null=True, blank=True, default=None,
+        help_text=(
+            "Post this voucher with stock items (True) or as plain "
+            "ledger lines (False). Null falls back to the organisation's "
+            "inventory sync setting."
+        ),
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -2875,6 +2932,20 @@ class TallySalesAnalyzedBill(BaseOrgModel, ForeignCurrencyMixin):
         help_text="If True, sync as single consolidated line item. If False, sync all individual line items.",
     )
 
+    # Correction 44: inventory sync is chosen per voucher, not once for
+    # the whole organisation. ``None`` means "no choice made here" and
+    # the organisation's ``TallyConfig.tally_product_allow_sync`` still
+    # decides, so every bill posted before this field existed keeps
+    # posting exactly as it did.
+    enable_inventory = models.BooleanField(
+        null=True, blank=True, default=None,
+        help_text=(
+            "Post this voucher with stock items (True) or as plain "
+            "ledger lines (False). Null falls back to the organisation's "
+            "inventory sync setting."
+        ),
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -3670,6 +3741,14 @@ class PartyLedgerDefault(BaseOrgModel):
         null=True, blank=True,
         help_text="The default stock item for this party's lines.",
     )
+    inventory_enabled = models.BooleanField(
+        null=True, blank=True, default=None,
+        help_text=(
+            "Whether this party's bills post with stock items. Null "
+            "means no rule, so the organisation's inventory sync "
+            "setting decides."
+        ),
+    )
     source = models.CharField(
         max_length=10, choices=Source.choices, default=Source.LEARNED,
         help_text="Whether a person set this or a verified bill taught it.",
@@ -3687,11 +3766,16 @@ class PartyLedgerDefault(BaseOrgModel):
                 fields=["organization", "party"],
                 name="uniq_party_ledger_default_per_party",
             ),
-            # A row that remembers neither is a row that teaches nothing.
+            # A row that remembers nothing at all is a row that teaches
+            # nothing. Correction 44 added a third thing it can remember:
+            # whether this party's bills post with stock items. That rule
+            # stands on its own — a supplier can be "always inventory"
+            # without anybody having taught a ledger for them yet.
             models.CheckConstraint(
                 check=(
                     models.Q(ledger__isnull=False)
                     | models.Q(stock_item__isnull=False)
+                    | models.Q(inventory_enabled__isnull=False)
                 ),
                 name="party_default_remembers_something",
             ),

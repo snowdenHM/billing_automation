@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: billmunshi
+          POSTGRES_PASSWORD: billmunshi
+          POSTGRES_DB: billmunshi
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DJANGO_SETTINGS_MODULE: config.settings.local
+      DATABASE_URL: postgres://billmunshi:billmunshi@localhost:5432/billmunshi
+      REDIS_HOST: localhost
+      REDIS_PORT: "6379"
+      SECRET_KEY: ci-only-not-a-real-key
+      # The suite must not reach OpenAI, Zoho or Tally. Every test that
+      # needs one patches it; a missing key makes an unpatched call fail
+      # loudly instead of quietly spending money.
+      OPENAI_API_KEY: ""
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          pip install coverage ruff
+
+      - name: Migrations match the models
+        run: python manage.py makemigrations --check --dry-run
+
+      - name: Tests
+        run: coverage run manage.py test apps --noinput
+
+      - name: Coverage
+        run: |
+          coverage report --include="apps/*" --omit="*/migrations/*,*/tests/*" | tail -20
+          coverage xml
+
+      # Enforced, because each of these is a crash, not a style note.
+      # Two live NameErrors were found this way: zoho_api_base was never
+      # imported in the sales-invoice and payment-voucher sync paths, so
+      # both died the moment a user pressed Sync. The same shape broke
+      # the vendor-bill sync the week before.
+      - name: Lint (crashes)
+        run: ruff check --select F821,F811,E9,E722 apps config
+
+      # Reported, not enforced: the codebase predates the linter and a
+      # red tick on day one teaches everyone to ignore the tick.
+      - name: Lint (advisory)
+        continue-on-error: true
+        run: ruff check apps config

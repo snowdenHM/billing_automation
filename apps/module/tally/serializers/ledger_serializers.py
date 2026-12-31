@@ -5,7 +5,7 @@ from ..models import Ledger, ParentLedger, StockItem
 class ParentLedgerSerializer(serializers.ModelSerializer):
     class Meta:
         model = ParentLedger
-        fields = ['id', 'parent', 'created_at', 'updated_at']
+        fields = ['id', 'parent', 'nature', 'created_at', 'updated_at']
         read_only_fields = ['id', 'created_at', 'updated_at']
 
 

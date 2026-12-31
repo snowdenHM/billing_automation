@@ -1,0 +1,29 @@
+{
+  "data": {
+    "bill_date": "01-12-2026",
+    "bill_no": "FROZEN-3",
+    "company": "Frozen Payload Org",
+    "id": "<id>",
+    "ledgers": [
+      {
+        "amount": "11800.00",
+        "debit_or_credit": "credit",
+        "ledger": "Frozen Supplier",
+        "parent": "Sundry Creditors"
+      },
+      {
+        "amount": "10000.00",
+        "debit_or_credit": "debit",
+        "ledger": "Office Expenses",
+        "parent": "Indirect Expenses"
+      }
+    ],
+    "notes": "Bill from Frozen Supplier entered via BillMunshi http://localhost:5173/tally/journal-entry/<id>",
+    "total_amount": "11800.00",
+    "vendor_gst_in": "",
+    "vendor_name": "Frozen Supplier",
+    "vendor_parent": "Sundry Creditors",
+    "voucher_date": "01-12-2026",
+    "voucher_type": "Journal"
+  }
+}

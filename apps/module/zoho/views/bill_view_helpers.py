@@ -216,13 +216,43 @@ def zoho_bills_upload_base(
                         }],
                         'warning': (
                             f'"{uploaded_file.name}" is byte-for-byte identical to '
-                            f'"{existing_hash_dup.billmunshiName}" — skipped.'
+                            f'"{existing_hash_dup.billmunshiName}" — kept in Draft, not analysed.'
                         ),
                     })
                     logger.info(
-                        "Exact-duplicate detected for %s (hash=%s) — skipping",
+                        "Exact-duplicate detected for %s (hash=%s) — "
+                        "stored in Draft, not analysed",
                         uploaded_file.name, content_hash[:12],
                     )
+                    # Correction 44: the file used to be dropped, so the
+                    # user saw a warning and no row and read it as a
+                    # failed upload. Kept in Draft with the reason on it,
+                    # and — like a refused document — deliberately out of
+                    # ``created_bills`` so it is neither analysed nor
+                    # counted against the plan.
+                    duplicate_bill = bill_model.objects.create(
+                        file=uploaded_file,
+                        fileType=file_type,
+                        status='Draft',
+                        organization=organization,
+                        uploaded_by=request.user,
+                        content_hash=content_hash,
+                    )
+                    if duplicate_bill.file:
+                        uploaded_file_paths.append(duplicate_bill.file.name)
+                    record_activity(
+                        duplicate_bill, BillActivity.Action.UPLOADED,
+                        actor=getattr(request, 'user', None),
+                        organization=organization,
+                        summary=f"Uploaded {uploaded_file.name}"[:255],
+                        metadata={"file_type": file_type},
+                    )
+                    mark_processing_error(
+                        duplicate_bill,
+                        "Duplicate of a bill already uploaded — "
+                        "left in Draft, not analysed.",
+                    )
+                    upload_warnings[-1]['bill_id'] = str(duplicate_bill.id)
                     continue
 
                 # Screen the document before it is queued for analysis, so
@@ -233,6 +263,12 @@ def zoho_bills_upload_base(
                 uploaded_file.seek(0)
 
                 if not verdict['is_bill']:
+                    # Correction 44: a refused file is kept in Draft.
+                    # Correction 23 below stored it and then trashed it;
+                    # the client asked for it to stay visible instead,
+                    # because a document that is not a tax invoice is
+                    # often still worth keeping.
+                    #
                     # Correction 23: a refused file is kept, not dropped.
                     # It used to be screened before the row was created, so
                     # the file was never stored — and screening is a
@@ -262,7 +298,7 @@ def zoho_bills_upload_base(
                         verdict.get('document_type') or 'other'
                     ).replace('_', ' ')
                     reason = (
-                        f"Looks like a {detected}, not a bill — moved to Trash."
+                        f"Looks like a {detected}, not a bill — left in Draft."
                     )
                     if verdict.get('reason'):
                         reason = f"{reason}\n{verdict['reason']}"
@@ -278,17 +314,6 @@ def zoho_bills_upload_base(
                     )
                     mark_processing_error(rejected_bill, reason)
 
-                    # After the error is recorded, not before: the row in
-                    # Trash should carry the reason it is there.
-                    try:
-                        rejected_bill.move_to_trash(user=request.user)
-                    except Exception as trash_err:  # pragma: no cover
-                        logger.warning(
-                            "[%s] Could not move rejected %s to trash (%s: %s)",
-                            tag, rejected_bill.id,
-                            type(trash_err).__name__, trash_err,
-                        )
-
                     rejection = describe_rejection(uploaded_file.name, verdict)
                     # describe_rejection says "it was not uploaded", which
                     # was true when the file was thrown away. It is stored
@@ -296,14 +321,14 @@ def zoho_bills_upload_base(
                     rejection['bill_id'] = str(rejected_bill.id)
                     rejection['message'] = (
                         f'"{uploaded_file.name}" looks like a '
-                        f'{rejection["detected_type"]}, not a bill — moved to '
-                        f"Trash."
+                        f'{rejection["detected_type"]}, not a bill — kept in '
+                        f"Draft."
                     )
                     rejected_files.append(rejection)
 
                     logger.info(
                         "[%s] Rejected %s — detected as %s (confidence %.2f), "
-                        "stored as %s and trashed",
+                        "kept in Draft as %s",
                         tag, uploaded_file.name,
                         verdict['document_type'], verdict['confidence'],
                         rejected_bill.id,

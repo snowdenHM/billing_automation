@@ -12,6 +12,7 @@ from django.conf.urls.static import static
 from django.views.generic import RedirectView
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView, SpectacularRedocView
 from apps.common.views import serve_bill_file
+from apps.common.views_health import health_view
 from apps.common.admin_system import system_dashboard
 
 # Main URL patterns
@@ -51,6 +52,8 @@ urlpatterns = [
 
     # API v1 endpoints
     path("api/v1/", include("apps.api.urls")),
+    # Watched by the uptime monitor; answers 503 when a dependency is down.
+    path("health/", health_view, name="health"),
 
 ]
 

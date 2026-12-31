@@ -241,15 +241,14 @@ def _requeue_analysis(model_class):
 def _screen_document_is_bill(bill, bill_type):
     """Return True when ``bill``'s file looks like a bill worth analysing.
 
-    On a refusal the file is moved to Trash with ``processing_error`` set
-    to the reason (Correction 23). It used to stay on the voucher list as
-    a permanently failed row, which meant every screenshot of a bank
-    statement someone uploaded by mistake had to be deleted by hand, and
-    until it was it inflated the counts on the dashboard.
-
-    Trash and not a hard delete: the file is still recoverable for the
-    retention window, so a genuine bill the classifier got wrong is one
-    "Restore" away rather than gone.
+    On a refusal the file stays in Draft with ``processing_error`` set
+    to the reason (Correction 44). Correction 23 moved it to Trash
+    instead, to keep mistaken uploads off the voucher list; the client
+    asked for the opposite, because a document that is not a tax
+    invoice is often still something they want to keep against the
+    supplier, and hunting for it in Trash was worse than seeing it in
+    Draft. Nothing is analysed either way, so a refused file costs no
+    model calls — it just stays where its uploader can see it.
 
     Screening failures (model unreachable, unreadable file) deliberately
     return True — "we could not look" must not block a genuine bill. That
@@ -281,7 +280,7 @@ def _screen_document_is_bill(bill, bill_type):
     # and is misleading now that the file is already stored.
     detected = (verdict.get('document_type') or 'other').replace('_', ' ')
     detail = verdict.get('reason') or ''
-    reason = f"Looks like a {detected}, not a bill — moved to Trash."
+    reason = f"Looks like a {detected}, not a bill — left in Draft."
     if detail:
         reason = f"{reason}\n{detail}"
 
@@ -291,15 +290,6 @@ def _screen_document_is_bill(bill, bill_type):
         verdict.get('confidence') or 0.0,
     )
     mark_processing_error(bill, reason)
-    # After the error is recorded, not before: the row in Trash should
-    # carry the reason it is there.
-    try:
-        bill.move_to_trash()
-    except Exception as exc:  # pragma: no cover - never block on this
-        logger.warning(
-            "[%s] Could not move rejected bill %s to trash (%s: %s)",
-            bill_type, bill.id, type(exc).__name__, exc,
-        )
     return False
 
 
@@ -414,7 +404,12 @@ def _process_tally_bill(bill_id, *, model_class, get_functions, bill_type):
         try:
             mark_processing_error(model_class.objects.get(id=bill_id), _describe(exc))
         except Exception:
-            pass
+            # Without this the bill keeps is_processing=True and an empty
+            # processing_error: it shows as still analysing for ever, and
+            # nothing anywhere says why.
+            logger.exception(
+                "Could not record the failure on %s bill %s", bill_type, bill_id,
+            )
         raise
 
 

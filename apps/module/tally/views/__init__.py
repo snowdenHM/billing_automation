@@ -26,7 +26,7 @@ from .ledger import LedgerViewSet
 from .party_details import PartyDetailListView, PartyDetailView
 
 # Parent Ledger views
-from .parent_ledger import ParentLedgerViewSet
+from .parent_ledger import ParentLedgerViewSet, parent_ledgers_import
 
 # Master API
 from .master import MasterAPIView
@@ -141,6 +141,7 @@ __all__ = [
     "PartyDetailView",
     # Parent Ledger
     "ParentLedgerViewSet",
+    "parent_ledgers_import",
     # Master
     "MasterAPIView",
     # Bill status

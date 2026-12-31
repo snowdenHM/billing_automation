@@ -22,7 +22,13 @@ import re
 from django.test import SimpleTestCase
 
 
-VIEWS = sorted(glob.glob("apps/module/tally/views/*_bills.py"))
+# The shared invoice module counts too: the purchase and sales
+# success blocks live there now, and a sweep that skipped it would
+# pass by finding nothing in those two feeds.
+VIEWS = sorted(
+    glob.glob("apps/module/tally/views/*_bills.py")
+    + ["apps/module/tally/views/invoice_common.py"]
+)
 SUCCESS = 'bill.process = True'
 CLEAR = 'bill.processing_error = ""'
 
@@ -42,7 +48,11 @@ class StaleProcessingErrorTests(SimpleTestCase):
     def test_the_views_exist_to_be_checked(self):
         """A guard on the guard: an empty sweep must not look like a pass."""
         self.assertGreaterEqual(len(VIEWS), 5, VIEWS)
-        self.assertTrue(all(success_blocks(p) for p in VIEWS))
+        # Counted across the sweep, not per file: purchase and sales
+        # share one block in invoice_common, so a per-file assertion
+        # would fail on their wrappers while the rule still holds.
+        found = sum(len(success_blocks(p)) for p in VIEWS)
+        self.assertGreaterEqual(found, 5, f"only {found} success blocks found")
 
     def test_every_success_clears_the_error(self):
         for path in VIEWS:

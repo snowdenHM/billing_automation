@@ -1,0 +1,35 @@
+{
+  "data": {
+    "bill_date": "01-12-2026",
+    "bill_no": "FROZEN-4",
+    "company": "Frozen Payload Org",
+    "id": "<id>",
+    "ledgers": [
+      {
+        "amount": "11800.00",
+        "debit_or_credit": "credit",
+        "ledger": "HDFC Bank",
+        "parent": "Bank Accounts"
+      },
+      {
+        "amount": "10000.00",
+        "debit_or_credit": "debit",
+        "ledger": "Office Expenses",
+        "parent": "Indirect Expenses"
+      },
+      {
+        "amount": "1800.00",
+        "debit_or_credit": "debit",
+        "ledger": "IGST Input 18%",
+        "parent": "Duties & Taxes",
+        "rate": "18%"
+      }
+    ],
+    "notes": "Payment voucher entered via BillMunshi http://localhost:5173/tally/payment-voucher/<id>",
+    "payment_mode": "Bank",
+    "total_amount": "11800.00",
+    "vendor": "",
+    "voucher_date": "01-12-2026",
+    "voucher_type": "Payment"
+  }
+}

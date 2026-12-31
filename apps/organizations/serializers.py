@@ -181,8 +181,6 @@ class OrgMembershipSerializer(serializers.ModelSerializer):
 
     def _generate_random_password(self, length=12):
         """Generate a secure random password"""
-        import string
-        import secrets
         alphabet = string.ascii_letters + string.digits + "!@#$%^&*"
         password = ''.join(secrets.choice(alphabet) for i in range(length))
         return password

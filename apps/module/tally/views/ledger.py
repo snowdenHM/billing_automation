@@ -30,6 +30,23 @@ logger = logging.getLogger(__name__)
 
 
 @extend_schema(tags=["Tally TCP"])
+def _first(entry, *keys):
+    """The first non-empty value among ``keys``, stripped.
+
+    Correction 44 renamed the Tally connector's ledger tags to
+    ``LedgerName`` / ``LedgerParent``. The deployed TCP still sends
+    ``Name`` / ``Parent``, and an import that stopped reading those
+    would silently create every ledger as an empty name under
+    "Uncategorized" — so both spellings are accepted, new one first.
+    """
+    for key in keys:
+        value = (entry.get(key) or "")
+        value = str(value).strip()
+        if value:
+            return value
+    return ""
+
+
 class LedgerViewSet(viewsets.GenericViewSet):
     """
     Ledger list + bulk-create for the Tally connector.
@@ -296,7 +313,7 @@ class LedgerViewSet(viewsets.GenericViewSet):
             with transaction.atomic():
                 for i, entry in enumerate(ledger_data):
                     try:
-                        parent_name = (entry.get("Parent", "") or "").strip() or "Uncategorized"
+                        parent_name = _first(entry, "LedgerParent", "Parent") or "Uncategorized"
                         parent_ledger, _ = ParentLedger.objects.get_or_create(
                             parent=parent_name, organization=organization
                         )
@@ -310,7 +327,7 @@ class LedgerViewSet(viewsets.GenericViewSet):
                                 failed_ledgers.append(
                                     {
                                         "index": i + 1,
-                                        "name": entry.get("Name", "Unknown"),
+                                        "name": _first(entry, "LedgerName", "Name") or "Unknown",
                                         "master_id": master_id,
                                         "error": f"Duplicate master_id: {master_id}",
                                         "existing_ledger": existing.name,
@@ -322,7 +339,7 @@ class LedgerViewSet(viewsets.GenericViewSet):
                         ledger_instance = Ledger.objects.create(
                             master_id=master_id,
                             alter_id=entry.get("Alter_id", "") or entry.get("Alter_Id", ""),
-                            name=entry.get("Name", ""),
+                            name=_first(entry, "LedgerName", "Name"),
                             parent=parent_ledger,
                             alias=entry.get("ALIAS", ""),
                             opening_balance=opening_balance,
@@ -345,7 +362,7 @@ class LedgerViewSet(viewsets.GenericViewSet):
                         )
                     except Exception as e:
                         failed_ledgers.append(
-                            {"index": i + 1, "name": entry.get("Name", "Unknown"), "error": str(e), "data": entry}
+                            {"index": i + 1, "name": _first(entry, "LedgerName", "Name") or "Unknown", "error": str(e), "data": entry}
                         )
                         continue
 

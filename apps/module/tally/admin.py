@@ -158,21 +158,6 @@ class TallyConfigAdmin(BaseOrgAdmin):
         }),
     )
 
-    def get_queryset(self, request):
-        """Filter queryset based on user permissions and prefetch related data"""
-        qs = super().get_queryset(request)
-        return qs.prefetch_related(
-            'igst_parents',
-            'cgst_parents',
-            'sgst_parents',
-            'vendor_parents',
-            'chart_of_accounts_parents',
-            'chart_of_accounts_expense_parents',
-            'tds_parents',
-            'payment_parents',
-            'round_off_parents',
-        )
-
     def get_urls(self):
         urls = super().get_urls()
         custom_urls = [

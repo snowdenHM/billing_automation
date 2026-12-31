@@ -239,7 +239,7 @@ class ZohoCredentials(BaseTeamModel):
                     error_data = response.json()
                     logger.error(f"[ERROR] Zoho error details: {error_data}")
                     logger.error(f"Zoho refresh error details: {error_data}")
-                except:
+                except Exception:
                     pass
                     
         except Exception as e:

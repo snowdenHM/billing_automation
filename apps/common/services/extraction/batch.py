@@ -94,7 +94,25 @@ def maybe_split(bill, *, enqueue_analysis_fn):
             try:
                 enqueue_analysis_fn(str(child.pk))
             except Exception:
+                # The original is deleted below, so a child nobody queued is
+                # the only copy left — and with no job, no is_processing and
+                # no processing_error it is indistinguishable from a bill
+                # waiting its turn. Record the reason so Analyse becomes a
+                # Retry the operator can act on.
                 logger.exception("Could not queue analysis for split bill %s", child.pk)
+                try:
+                    from apps.common.services.tasks import mark_processing_error
+
+                    mark_processing_error(
+                        child,
+                        "Could not start analysis — the background queue was "
+                        "unreachable. Press Retry to try again.",
+                    )
+                except Exception:
+                    logger.exception(
+                        "Could not record the queue failure on split bill %s",
+                        child.pk,
+                    )
 
         # The original has been replaced by its parts; keeping it would
         # show the operator a duplicate of everything.
