@@ -175,3 +175,70 @@ class ZohoBillWarningTests(APITestCase):
         first = self._bill(VendorBill, "BM-FIRST")
         entry = build_duplicate_metadata([{"bill": first}])[0]
         self.assertEqual(entry["bill_name"], "BM-FIRST")
+
+
+class ZohoPaymentOwnershipIsStoredTests(APITestCase):
+    """The flag on the record, not just the one computed when it is read.
+
+    The detail and list endpoints work the verdict out from
+    ``analysed_data`` every time they are read, which is why the tests
+    above pass without anything having written it. The column itself was
+    another matter: Zoho's vendor, expense, journal and sales creators all
+    wrote ``bill_belong_your_org``, and the payment and receipt creator —
+    one shared function for both — never validated ownership at all, so
+    the stored column stayed False on every voucher. The admin list and
+    any query that filters on it read that column.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.user = User.objects.create_user(
+            email="ownstore@example.com", password="x",
+            first_name="O", last_name="S",
+        )
+        cls.org = Organization.objects.create(
+            name="Warning Traders", gst_number=OURS["gst_number"],
+            created_by=cls.user, owner=cls.user,
+        )
+        OrgMembership.objects.create(
+            organization=cls.org, user=cls.user, role=OrgMembership.ADMIN,
+        )
+
+    def _analyse(self, kind, parties, tag=""):
+        """Run the real creator for one of the two voucher feeds."""
+        if kind == "payment":
+            from apps.module.zoho.views.payment_bills import (
+                create_payment_zoho_objects_from_analysis as creator,
+            )
+            model = PaymentBill
+        else:
+            from apps.module.zoho.views.receipt_bills import (
+                create_receipt_zoho_objects_from_analysis as creator,
+            )
+            model = ReceiptBill
+
+        bill = model.objects.create(
+            organization=self.org, billmunshiName=f"OWN-{kind}{tag}",
+            status="Analysed",
+        )
+        creator(bill, {**parties, "invoiceNumber": "X-1", "total": 100}, self.org)
+        bill.refresh_from_db()
+        return bill
+
+    def test_the_voucher_records_whose_it_is(self):
+        # A payment names the vendor under ``from`` and us under ``to``;
+        # a receipt the other way round.
+        for kind, ours in (("payment", "to"), ("receipt", "from")):
+            theirs = "from" if ours == "to" else "to"
+            with self.subTest(kind=kind, document="ours"):
+                bill = self._analyse(kind, {ours: OURS, theirs: THEIRS}, "-ours")
+                self.assertTrue(
+                    bill.bill_belong_your_org,
+                    "the organisation's own voucher was stored as External",
+                )
+            with self.subTest(kind=kind, document="somebody else's"):
+                bill = self._analyse(kind, {ours: THEIRS, theirs: OURS}, "-theirs")
+                self.assertFalse(
+                    bill.bill_belong_your_org,
+                    "a voucher made out to another company was stored as ours",
+                )

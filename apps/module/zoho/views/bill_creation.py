@@ -437,6 +437,33 @@ def create_zoho_payment_objects_from_analysis(
     """
     logger.info("Creating %s Zoho objects for bill %s", label, bill.id)
 
+    # Whose document is this? The organisation sits on the side the party
+    # is not: a payment names the vendor under ``from`` and the
+    # organisation under ``to``, a receipt the other way round.
+    #
+    # Zoho's vendor, expense, journal and sales feeds all write
+    # ``bill_belong_your_org``; payment and receipt never validated
+    # ownership at all, so their flag kept its False default and the
+    # frontend drew the red "External" badge on every one of them and put
+    # a warning on the record that the operator had to dismiss before
+    # working on it.
+    from apps.common.services.ownership import validate_bill_ownership
+
+    try:
+        ownership = validate_bill_ownership(
+            analyzed_data, organization,
+            check_field='to' if party_source == 'from' else 'from',
+            allow_empty=True, bill_type=f'{label} voucher',
+        )
+        bill.bill_belong_your_org = bool(ownership.get('is_valid'))
+        bill.description = ownership.get('reason') or bill.description or ''
+        bill.save(update_fields=['bill_belong_your_org', 'description'])
+    except Exception as exc:
+        # A verdict is not worth losing the voucher over.
+        logger.warning(
+            "Ownership check failed for %s bill %s: %s", label, bill.id, exc,
+        )
+
     relevant_data = flatten_analyzed_schema(analyzed_data)
     party, company_name, _gst = lookup_party_from_analysis(
         relevant_data, organization, source=party_source, lookup_fn=party_lookup_fn,

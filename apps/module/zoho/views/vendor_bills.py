@@ -303,20 +303,11 @@ def create_vendor_zoho_objects_from_analysis(bill, analyzed_data, organization):
         ownership_result = validate_zoho_bill_ownership(analyzed_data, organization)
         logger.info(f"Ownership validation result: {ownership_result}")
         
-        # Store ownership validation result in bill for later reference
-        if hasattr(bill, 'ownership_validation_status'):
-            bill.ownership_validation_status = 'valid' if ownership_result['is_valid'] else 'invalid'
-        if hasattr(bill, 'ownership_validation_message'):
-            bill.ownership_validation_message = ownership_result['reason']
-        if hasattr(bill, 'ownership_validation_confidence'):
-            bill.ownership_validation_confidence = ownership_result['confidence']
-
-        # Save ownership validation fields if they exist
-        ownership_fields = ['ownership_validation_status', 'ownership_validation_message', 'ownership_validation_confidence']
+        # Only ``bill_belong_your_org`` and ``description`` are stored.
+        # Three more assignments used to stand here, to
+        # ownership_validation_status / _message / _confidence; no bill
+        # model in the project has those columns, so they wrote nothing.
         existing_fields = []
-        for field in ownership_fields:
-            if hasattr(bill, field):
-                existing_fields.append(field)
 
         if hasattr(bill, 'bill_belong_your_org'):
             bill.bill_belong_your_org = ownership_result.get('is_valid', False)
@@ -998,10 +989,15 @@ def vendor_bill_processing_status(request, org_id, bill_id):
         duplicate_description = getattr(bill, 'duplicate_description', '')
         duplicate_matched_bills = getattr(bill, 'duplicate_matched_bills', [])
         
-        # Get ownership validation results
-        ownership_status = getattr(bill, 'ownership_validation_status', 'unknown')
-        ownership_message = getattr(bill, 'ownership_validation_message', '')
-        ownership_confidence = getattr(bill, 'ownership_validation_confidence', 0)
+        # Read off the columns that exist. The three
+        # ``ownership_validation_*`` names this used to getattr are on no
+        # model, so this block reported 'unknown' on every bill ever
+        # analysed, whatever the verdict was.
+        ownership_status = (
+            'valid' if getattr(bill, 'bill_belong_your_org', False) else 'invalid'
+        )
+        ownership_message = getattr(bill, 'description', '') or ''
+        ownership_confidence = 0
         
         # Determine overall status
         if is_processing:

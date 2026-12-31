@@ -115,9 +115,12 @@ class FreshJournalAnalysisTests(TestCase):
         ``from`` is a stranger is not ours. Reading the wrong side passes
         a document that belongs to somebody else.
 
-        Neither bill model carries the ``ownership_validation_*`` columns,
-        so the verdict is only ever logged — that log line is the one
-        observable the operator and the fix both have.
+        The log line was the only observable when this was written: the
+        verdict was assigned to ``ownership_validation_*``, which is on no
+        bill model. It now lands on ``bill_belong_your_org`` as well, and
+        both are asserted here — the flag because that is what the
+        frontend acts on, the log because it is what a support request is
+        read from.
         """
         wrong = {
             "payment": self._payload(issuer=self._ours(), recipient=STRANGER),
@@ -128,11 +131,16 @@ class FreshJournalAnalysisTests(TestCase):
                 with self.assertLogs(
                     "apps.module.tally.views.journal_common", level="WARNING",
                 ) as caught:
-                    self._run(kind, wrong[kind])
+                    bill, _ = self._run(kind, wrong[kind])
                 self.assertTrue(
                     any("ownership validation failed" in line
                         for line in caught.output),
                     "the ownership check read the wrong side of the document",
+                )
+                bill.refresh_from_db()
+                self.assertFalse(
+                    bill.bill_belong_your_org,
+                    "somebody else's document was flagged as ours",
                 )
 
         for kind in ("payment", "receipt"):
@@ -140,11 +148,17 @@ class FreshJournalAnalysisTests(TestCase):
                 with self.assertLogs(
                     "apps.module.tally.views.journal_common", level="INFO",
                 ) as caught:
-                    self._run(kind, self._own_document(kind))
+                    bill, _ = self._run(kind, self._own_document(kind))
                 self.assertFalse(
                     any("ownership validation failed" in line
                         for line in caught.output),
                     "our own document was read as somebody else's",
+                )
+                bill.refresh_from_db()
+                self.assertTrue(
+                    bill.bill_belong_your_org,
+                    "our own voucher was left flagged External, which blocks "
+                    "the record until the operator dismisses the warning",
                 )
 
     # -- the TCS column the receipt model does not have ----------------
