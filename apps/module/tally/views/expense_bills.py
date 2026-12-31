@@ -1684,7 +1684,11 @@ def update_analyzed_expense_products(analyzed_bill, expense_items, organization)
                     if coa_ledger:
                         product.chart_of_accounts = coa_ledger
                 except (ValueError, TypeError):
-                    coa_ledger = find_or_create_expense_tax_ledger(raw, 'COA', organization)
+                    # A journal line's own dropdown is scoped by ``adhoc_parents``.
+                    # 'COA' put the new ledger under Purchase Accounts, a
+                    # group this page never queries, so it vanished from
+                    # the picker the moment it was created.
+                    coa_ledger = find_or_create_expense_tax_ledger(raw, 'ADHOC', organization)
                     if coa_ledger:
                         product.chart_of_accounts = coa_ledger
 

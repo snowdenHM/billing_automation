@@ -1735,7 +1735,10 @@ def update_analyzed_receipt_products(analyzed_bill, receipt_items, organization)
                 coa_ledger = Ledger.objects.get(id=str(coa_raw).strip(), organization=organization)
             except (Ledger.DoesNotExist, ValueError, DjangoValidationError):
                 coa_ledger = find_or_create_receipt_tax_ledger(
-                    str(coa_raw).strip(), 'COA', organization,
+                    # A receipt line is income: its dropdown is scoped by
+                    # ``sales_coa_parents``, not the purchase group 'COA'
+                    # resolves to.
+                    str(coa_raw).strip(), 'SALES', organization,
                 )
         if coa_ledger is not None:
             product.chart_of_accounts = coa_ledger

@@ -565,7 +565,10 @@ def _update_journal_products(updated_bill, products_data, organization):
     processed_ids = set()
 
     for product_data in products_data:
-        if not product_data.get('item_details'):
+        # A blank description used to drop the whole line, silently, and
+        # the bill still went Verified with nothing saved. The account and
+        # the amount are what post; the description is only a label.
+        if not any(product_data.get(k) for k in ('item_details', 'chart_of_accounts', 'amount')):
             continue
 
         product_id = product_data.get('id')
