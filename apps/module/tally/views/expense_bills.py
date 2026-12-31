@@ -53,6 +53,7 @@ from apps.common.services.bill_analysis import analyze_bill_file, get_expense_bi
 from apps.organizations.models import Organization
 from .journal_common import (
     JournalFeed,
+    extract_journal_bill_number,
     journal_sync_external_handler,
     sync_journal_bill_external,
     verify_journal_bill,
@@ -169,7 +170,10 @@ def process_expense_analysis_data(bill, json_data, organization):
                 # Handle schema format - extract from properties with safe access
                 try:
                     relevant_data = {
-                        "billNumber": safe_get_nested(json_data, ["properties", "billNumber", "const"], ""),
+                        # The prompt emits ``invoiceNumber``. This branch
+                        # asked for ``billNumber``, which it has never
+                        # emitted, so the schema shape stored a blank.
+                        "invoiceNumber": safe_get_nested(json_data, ["properties", "invoiceNumber", "const"], ""),
                         "dateIssued": safe_get_nested(json_data, ["properties", "dateIssued", "const"], ""),
                         "from": safe_get_nested(json_data, ["properties", "from", "properties"], {}),
                         "to": safe_get_nested(json_data, ["properties", "to", "properties"], {}),
@@ -209,8 +213,12 @@ def process_expense_analysis_data(bill, json_data, organization):
         bill.analysed_data = relevant_data
         bill.save(update_fields=['analysed_data'])
 
-        # Extract required fields with safe access
-        bill_number = str(relevant_data.get('billNumber', '')).strip()
+        # The bill number off the document. The prompt emits
+        # ``invoiceNumber`` and this read asked for ``billNumber`` only,
+        # so analysis stored a blank bill number on every Journal Entry
+        # and the operator retyped it at verify. Duplicate detection
+        # reads ``invoiceNumber`` too, so it matched nothing either.
+        bill_number = extract_journal_bill_number(relevant_data)
         date_issued = str(relevant_data.get('dateIssued', ''))
 
         # Handle 'from' field safely with GST number extraction
@@ -794,8 +802,7 @@ def process_existing_expense_analysis_data(bill, existing_data, organization):
         except TallyExpenseAnalyzedBill.DoesNotExist:
             pass
 
-        # Extract required fields with safe access
-        bill_number = str(existing_data.get('billNumber', '')).strip()
+        bill_number = extract_journal_bill_number(existing_data)
         date_issued = str(existing_data.get('dateIssued', ''))
 
         # Handle 'from' field safely
