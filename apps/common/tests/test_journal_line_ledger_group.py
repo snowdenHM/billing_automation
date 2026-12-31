@@ -25,7 +25,9 @@ from apps.module.tally.models import (
     TallyPaymentAnalyzedBill, TallyPaymentBill,
     TallyReceiptAnalyzedBill, TallyReceiptBill,
 )
-from apps.module.tally.views.expense_bills import update_analyzed_expense_products
+from apps.module.tally.views.expense_bills import (
+    update_analyzed_expense_bill_data, update_analyzed_expense_products,
+)
 from apps.module.tally.views.payment_bills import update_analyzed_payment_products
 from apps.module.tally.views.receipt_bills import update_analyzed_receipt_products
 from apps.organizations.models import Organization
@@ -147,6 +149,30 @@ class LineLedgerGroupTests(TestCase):
         self.assertIsNone(
             existing.chart_of_accounts,
             "the cleared ledger came back",
+        )
+
+    def test_clearing_a_tax_ledger_actually_clears_it(self):
+        """Same gap one level up: the bill's own tax ledger slots.
+
+        The Journal Entry's verify path resolved a tax ledger but had no
+        branch for the blank sentinel, so a TDS or round-off ledger the
+        operator cleared stayed on the voucher and went to Tally.
+        """
+        analyzed = self._expense()
+        analyzed.tds = Decimal("50")
+        analyzed.tds_taxes = self.bank
+        analyzed.save(skip_validation=True)
+
+        update_analyzed_expense_bill_data(
+            analyzed,
+            {"taxes": {"tds": {"amount": "50", "ledger": "No Tax Ledger",
+                               "debit_or_credit": "credit"}}},
+            self.org,
+        )
+        analyzed.refresh_from_db()
+        self.assertIsNone(
+            analyzed.tds_taxes,
+            "the cleared tax ledger stayed on the voucher",
         )
 
     def test_a_payment_line_creates_its_ledger_in_the_purchase_group(self):

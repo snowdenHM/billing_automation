@@ -1914,7 +1914,7 @@ def update_analyzed_journal_bill_data(analyzed_bill, analyzed_data, organization
         # (Correction 26). The dropdown is scoped on the frontend, but
         # any org ledger is accepted here — the FE-picked UUID is
         # trusted, same as the party above.
-        if f'{mode_attr}_id' in analyzed_data:
+        if mode_attr and f'{mode_attr}_id' in analyzed_data:
             mode_id = analyzed_data.get(f'{mode_attr}_id')
             if mode_id:
                 try:
