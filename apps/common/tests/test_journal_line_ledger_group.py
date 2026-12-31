@@ -21,9 +21,11 @@ from django.test import TestCase
 
 from apps.module.tally.models import (
     Ledger, ParentLedger, TallyConfig,
+    TallyExpenseAnalyzedBill, TallyExpenseAnalyzedProduct, TallyExpenseBill,
     TallyPaymentAnalyzedBill, TallyPaymentBill,
     TallyReceiptAnalyzedBill, TallyReceiptBill,
 )
+from apps.module.tally.views.expense_bills import update_analyzed_expense_products
 from apps.module.tally.views.payment_bills import update_analyzed_payment_products
 from apps.module.tally.views.receipt_bills import update_analyzed_receipt_products
 from apps.organizations.models import Organization
@@ -47,6 +49,9 @@ class LineLedgerGroupTests(TestCase):
         cls.sales_group = ParentLedger.objects.create(
             organization=cls.org, parent="Sales Accounts",
         )
+        cls.adhoc_group = ParentLedger.objects.create(
+            organization=cls.org, parent="Indirect Expenses",
+        )
         cls.bank_group = ParentLedger.objects.create(
             organization=cls.org, parent="Bank Accounts",
         )
@@ -58,6 +63,7 @@ class LineLedgerGroupTests(TestCase):
         config.chart_of_accounts_parents.set([cls.purchase_group])
         config.purchase_expense_parents.set([cls.purchase_group])
         config.sales_coa_parents.set([cls.sales_group])
+        config.adhoc_parents.set([cls.adhoc_group])
 
     def _payment(self):
         bill = TallyPaymentBill.objects.create(
@@ -84,6 +90,64 @@ class LineLedgerGroupTests(TestCase):
         )
         analyzed.save(skip_validation=True)
         return analyzed
+
+    def _expense(self):
+        bill = TallyExpenseBill.objects.create(
+            organization=self.org, bill_munshi_name="EXP-GROUP",
+            uploaded_by=self.user,
+        )
+        analyzed = TallyExpenseAnalyzedBill(
+            selected_bill=bill, organization=self.org, bill_no="JE-G",
+            total=Decimal("500"), vendor=None,
+            vendor_amount=Decimal("500"), vendor_debit_or_credit="credit",
+        )
+        analyzed.save(skip_validation=True)
+        return analyzed
+
+    def test_a_journal_line_creates_its_ledger_in_the_adhoc_group(self):
+        """The Journal Entry's own dropdown is scoped by ``adhoc_parents``."""
+        analyzed = self._expense()
+        update_analyzed_expense_products(
+            analyzed,
+            [{"item_details": "Housekeeping", "amount": 500,
+              "debit_or_credit": "debit",
+              "chart_of_accounts": "Brand New Housekeeping Equipment"}],
+            self.org,
+        )
+        made = Ledger.objects.get(
+            organization=self.org, name__iexact="Brand New Housekeeping Equipment",
+        )
+        self.assertEqual(
+            made.parent, self.adhoc_group,
+            "a journal line ledger landed outside the group its own picker "
+            "queries — the client reported exactly this",
+        )
+
+    def test_clearing_a_line_ledger_actually_clears_it(self):
+        """The blank sentinel must null the FK, not keep the old pick.
+
+        The Journal Entry's updater had no branch for this, so a line
+        whose ledger the operator cleared came back on reload with the
+        ledger still on it.
+        """
+        analyzed = self._expense()
+        existing = TallyExpenseAnalyzedProduct.objects.create(
+            expense_bill=analyzed, organization=self.org,
+            item_details="Housekeeping", chart_of_accounts=self.bank,
+            amount=Decimal("500"), debit_or_credit="debit",
+        )
+        update_analyzed_expense_products(
+            analyzed,
+            [{"item_id": str(existing.id), "item_details": "Housekeeping",
+              "amount": 500, "debit_or_credit": "debit",
+              "chart_of_accounts": "No COA Ledger"}],
+            self.org,
+        )
+        existing.refresh_from_db()
+        self.assertIsNone(
+            existing.chart_of_accounts,
+            "the cleared ledger came back",
+        )
 
     def test_a_payment_line_creates_its_ledger_in_the_purchase_group(self):
         analyzed = self._payment()
