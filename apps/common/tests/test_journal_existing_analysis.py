@@ -18,7 +18,10 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 
 from apps.module.tally.models import (
-    Ledger, ParentLedger, TallyPaymentBill, TallyReceiptBill,
+    Ledger, ParentLedger, TallyExpenseBill, TallyPaymentBill, TallyReceiptBill,
+)
+from apps.module.tally.views.expense_bills import (
+    process_existing_expense_analysis_data,
 )
 from apps.module.tally.views.payment_bills import (
     process_existing_payment_analysis_data,
@@ -62,6 +65,14 @@ class ExistingJournalAnalysisTests(TestCase):
         }
 
     def _run(self, kind):
+        if kind == "expense":
+            bill = TallyExpenseBill.objects.create(
+                organization=self.org, bill_munshi_name="EXP-EXISTING",
+                uploaded_by=self.user,
+            )
+            return process_existing_expense_analysis_data(
+                bill, self._blob(), self.org,
+            )
         if kind == "payment":
             bill = TallyPaymentBill.objects.create(
                 organization=self.org, bill_munshi_name="PAY-EXISTING",
@@ -106,8 +117,8 @@ class ExistingJournalAnalysisTests(TestCase):
                 self.assertEqual(rows[0].original_entries_count, 2)
 
     # -- what both feeds must do the same way --------------------------
-    def test_both_feeds_carry_the_lines_the_payload_holds(self):
-        for kind in ("payment", "receipt"):
+    def test_every_feed_carries_the_lines_the_payload_holds(self):
+        for kind in ("payment", "receipt", "expense"):
             with self.subTest(feed=kind):
                 analyzed = self._run(kind)
                 rows = sorted(
@@ -118,16 +129,27 @@ class ExistingJournalAnalysisTests(TestCase):
                     ("April line two", Decimal("400")),
                 ])
 
-    def test_both_feeds_carry_the_due_date(self):
-        """This path used to drop it, so a re-analysis lost the due date."""
-        for kind in ("payment", "receipt"):
+    def test_every_feed_carries_the_due_date(self):
+        """This path used to drop it, so a re-analysis lost the due date.
+
+        The Journal Entry feed dropped it longest: its own fresh-analysis
+        path has always set it, and only re-analysing a stored payload
+        lost it.
+        """
+        for kind in ("payment", "receipt", "expense"):
             with self.subTest(feed=kind):
                 analyzed = self._run(kind)
                 self.assertIsNotNone(analyzed.due_date, "due date dropped again")
                 self.assertEqual(analyzed.due_date.day, 15)
                 self.assertEqual(analyzed.bill_no, "JV-77")
 
-    def test_both_feeds_leave_the_party_for_the_operator(self):
+    def test_the_money_feeds_leave_the_party_for_the_operator(self):
+        """A payment or receipt needs a Bank/Cash pick, not a guess.
+
+        Auto-filling the party here would defeat that flow (product
+        spec). The Journal Entry feed is the opposite case and is
+        checked below.
+        """
         for kind, attr in (("payment", "vendor"), ("receipt", "customer")):
             with self.subTest(feed=kind):
                 analyzed = self._run(kind)
@@ -135,6 +157,23 @@ class ExistingJournalAnalysisTests(TestCase):
                     getattr(analyzed, attr),
                     "analysis guessed a party instead of leaving it blank",
                 )
+
+    def test_the_journal_entry_feed_picks_its_party_off_the_document(self):
+        """It has a real vendor, so the name on the document resolves one."""
+        Ledger.objects.create(
+            organization=self.org, name="A Known Supplier", parent=self.group,
+        )
+        bill = TallyExpenseBill.objects.create(
+            organization=self.org, bill_munshi_name="EXP-PARTY",
+            uploaded_by=self.user,
+        )
+        blob = dict(self._blob(), **{"from": {"name": "A Known Supplier"}})
+        analyzed = process_existing_expense_analysis_data(bill, blob, self.org)
+        self.assertIsNotNone(
+            analyzed.vendor,
+            "the Journal Entry stopped resolving the party on the document",
+        )
+        self.assertEqual(analyzed.vendor.name, "A Known Supplier")
 
     def test_the_voucher_does_not_open_consolidated(self):
         for kind in ("payment", "receipt"):
@@ -146,7 +185,7 @@ class ExistingJournalAnalysisTests(TestCase):
                 )
 
     def test_the_bill_is_marked_analysed(self):
-        for kind in ("payment", "receipt"):
+        for kind in ("payment", "receipt", "expense"):
             with self.subTest(feed=kind):
                 analyzed = self._run(kind)
                 bill = analyzed.selected_bill
@@ -155,13 +194,14 @@ class ExistingJournalAnalysisTests(TestCase):
                 self.assertEqual(bill.processing_error, "")
 
     def test_a_second_pass_returns_the_voucher_already_built(self):
-        for kind in ("payment", "receipt"):
+        for kind in ("payment", "receipt", "expense"):
             with self.subTest(feed=kind):
                 first = self._run(kind)
-                runner = (
-                    process_existing_payment_analysis_data if kind == "payment"
-                    else process_existing_receipt_analysis_data
-                )
+                runner = {
+                    "payment": process_existing_payment_analysis_data,
+                    "receipt": process_existing_receipt_analysis_data,
+                    "expense": process_existing_expense_analysis_data,
+                }[kind]
                 second = runner(first.selected_bill, self._blob(), self.org)
                 self.assertEqual(
                     first.id, second.id,

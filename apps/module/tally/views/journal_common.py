@@ -136,6 +136,11 @@ class JournalFeed:
     #: The payload the Tally bridge gets. Not always the raw builder:
     #: the payment feed wraps it to keep TCS out of the bank line.
     sync_payload: Callable = None
+    #: Whether analysis picks the party off the document. The Journal
+    #: Entry feed does — it has a real vendor. A payment or receipt must
+    #: leave the slot blank so the operator picks the Bank/Cash ledger
+    #: (product spec), and auto-filling it would defeat that flow.
+    party_from_document: bool = False
 
 
 def _org_denied(org_id):
@@ -726,9 +731,16 @@ def process_existing_journal_analysis_data(bill, existing_data, organization, fe
         # always set it.
         due_date = parse_bill_date(due_date_issued) if due_date_issued else None
 
-        # The party slot stays blank so the operator picks it. The
-        # Bank/Cash ledger is a separate field (Correction 26).
         party = None
+        if feed.party_from_document:
+            from_data = existing_data.get('from', {})
+            company_name = (
+                str(from_data.get('name', '')) if isinstance(from_data, dict)
+                else str(from_data)
+            ).strip().lower()
+            party = find_journal_party_ledger(company_name, organization)
+        # Otherwise the slot stays blank so the operator picks it — the
+        # Bank/Cash ledger is a separate field (Correction 26).
 
         igst_val = _to_decimal(existing_data.get('igst', 0))
         cgst_val = _to_decimal(existing_data.get('cgst', 0))
@@ -2444,3 +2456,13 @@ def sync_journal_bill(request, org_id, feed):
             'details': str(e),
             'error_code': 'EXPENSE_SYNC_FAILED'
         }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+def find_journal_party_ledger(company_name, organization, party_gst=None):
+    """The party ledger a document's own name resolves to."""
+    from .helpers import find_tally_vendor_ledger
+    return find_tally_vendor_ledger(
+        company_name, organization, vendor_gst=party_gst,
+        use_config_threshold=True, gst_search_scope='all',
+        fallback_all_ledgers=True,
+    )

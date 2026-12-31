@@ -53,6 +53,9 @@ from apps.common.services.bill_analysis import analyze_bill_file, get_expense_bi
 from apps.organizations.models import Organization
 from .journal_common import (
     JournalFeed,
+    extract_journal_line_items,
+    find_journal_tax_ledger,
+    process_existing_journal_analysis_data,
     extract_journal_bill_number,
     journal_sync_external_handler,
     sync_journal_bill_external,
@@ -790,203 +793,10 @@ def expense_bill_analyze(request, org_id):
 
 
 def process_existing_expense_analysis_data(bill, existing_data, organization):
-    """Process existing analyzed data without calling OpenAI again"""
-    try:
-        logger.info(f"Processing existing analyzed data for expense bill {bill.id}")
-
-        # Check if analyzed bill already exists
-        try:
-            analyzed_bill = TallyExpenseAnalyzedBill.objects.get(selected_bill=bill)
-            logger.info(f"Found existing analyzed expense bill {analyzed_bill.id}")
-            return analyzed_bill
-        except TallyExpenseAnalyzedBill.DoesNotExist:
-            pass
-
-        bill_number = extract_journal_bill_number(existing_data)
-        date_issued = str(existing_data.get('dateIssued', ''))
-
-        # Handle 'from' field safely
-        from_data = existing_data.get('from', {})
-        if isinstance(from_data, dict):
-            company_name = str(from_data.get('name', '')).strip().lower()
-        else:
-            company_name = str(from_data).strip().lower()
-
-        # Parse date with multiple format support
-        bill_date = parse_expense_bill_date(date_issued)
-
-        # Find vendor ledger
-        vendor = find_expense_vendor_ledger(company_name, organization)
-
-        # Determine GST type with safe conversion and proper decimal rounding
-        igst_val = _to_decimal(existing_data.get('igst', 0))
-        cgst_val = _to_decimal(existing_data.get('cgst', 0))
-        sgst_val = _to_decimal(existing_data.get('sgst', 0))
-        tds_val = _to_decimal(existing_data.get('tds', 0))
-        total_val = _to_decimal(existing_data.get('total', 0))
-
-        if igst_val > 0:
-            gst_type = TallyExpenseAnalyzedBill.GSTType.IGST
-        elif cgst_val > 0 or sgst_val > 0:
-            gst_type = TallyExpenseAnalyzedBill.GSTType.CGST_SGST
-        else:
-            gst_type = TallyExpenseAnalyzedBill.GSTType.UNKNOWN
-
-        # 🏛️ FIND APPROPRIATE TAX LEDGERS FOR BILL-LEVEL GST VALUES
-        logger.info(f"[EXISTING EXPENSE] Finding bill-level tax ledgers - IGST: {igst_val}, CGST: {cgst_val}, SGST: {sgst_val}")
-        
-        igst_tax_ledger = None
-        cgst_tax_ledger = None
-        sgst_tax_ledger = None
-        
-        if igst_val > 0:
-            igst_tax_ledger = find_appropriate_expense_tax_ledger(organization, float(igst_val), 0, 0, ledger_type='bill')
-        
-        if cgst_val > 0:
-            cgst_tax_ledger = find_appropriate_expense_tax_ledger(organization, 0, float(cgst_val), 0, ledger_type='bill')
-        
-        if sgst_val > 0:
-            sgst_tax_ledger = find_appropriate_expense_tax_ledger(organization, 0, 0, float(sgst_val), ledger_type='bill')
-
-        logger.info(f"[EXISTING EXPENSE] Tax ledgers found - IGST: {igst_tax_ledger}, CGST: {cgst_tax_ledger}, SGST: {sgst_tax_ledger}")
-
-        # 🏛️ FIND EXPENSE COA LEDGER FOR LINE ITEMS
-        expense_coa_ledger = find_appropriate_expense_tax_ledger(organization, 0, 0, 0, ledger_type='expense_coa')
-        logger.info(f"[EXISTING EXPENSE] Expense COA ledger: {expense_coa_ledger}")
-
-        # Create analyzed bill without Django validation
-        with transaction.atomic():
-            analyzed_bill = TallyExpenseAnalyzedBill(
-                selected_bill=bill,
-                vendor=vendor,
-                bill_no=bill_number,
-                bill_date=bill_date,
-                igst=igst_val,
-                cgst=cgst_val,
-                sgst=sgst_val,
-                tds=tds_val,
-                total=total_val,
-                igst_taxes=igst_tax_ledger,
-                cgst_taxes=cgst_tax_ledger,
-                sgst_taxes=sgst_tax_ledger,
-                note="AI Analyzed Expense Bill (Existing Data)",
-                organization=organization,
-                gst_type=gst_type
-            )
-
-            # Save without calling clean() to skip validation
-            analyzed_bill.save(skip_validation=True)
-
-            # Same recall as the fresh path, same precedence — otherwise
-            # a re-analysis of the same document lands on a different
-            # ledger from the first analysis.
-            _party_default = recall_party_default(
-                organization=organization, party=vendor,
-            )
-            _coa, _ = resolve_line_defaults(
-                mapped=None,
-                party_default=_party_default,
-                rate_based_ledger=expense_coa_ledger,
-            )
-
-            # Create analyzed products (expense items) with auto-assigned COA ledger
-            created_products = []
-            expenses = existing_data.get('expenses', [])
-
-            if isinstance(expenses, list):
-                for expense in expenses:
-                    if isinstance(expense, dict):
-                        amount = _to_decimal(expense.get('amount', 0))
-
-                        product = TallyExpenseAnalyzedProduct(
-                            expense_bill=analyzed_bill,
-                            item_details=str(expense.get('description', '')),
-                            chart_of_accounts=_coa,
-                            amount=amount,
-                            debit_or_credit=TallyExpenseAnalyzedProduct.DebitCredit.DEBIT,
-                            organization=organization
-                        )
-                        created_products.append(product)
-
-            # Bulk create products
-            if created_products:
-                TallyExpenseAnalyzedProduct.objects.bulk_create(created_products)
-                logger.info(f"Successfully created {len(created_products)} expense products for bill {analyzed_bill.id}")
-
-                # ✅ CREATE CONSOLIDATED PRODUCTS FOR LAYOUT SWITCHING SUPPORT
-                if len(created_products) > 1:
-                    try:
-                        total_amount = sum(p.amount for p in created_products)
-                        items_count = len(created_products)
-
-                        item_details = []
-                        for product in created_products:
-                            item_details.append(f'• {product.item_details} (Amount: ₹{product.amount})')
-
-                        consolidated_details = f'Consolidated {items_count} expense entries:\n' + '\n'.join(item_details)
-
-                        consolidated_product = TallyExpenseConsolidatedProduct.objects.create(
-                            expense_bill=analyzed_bill,
-                            organization=organization,
-                            item_details=consolidated_details,
-                            chart_of_accounts=expense_coa_ledger,
-                            amount=total_amount,
-                            debit_or_credit=TallyExpenseConsolidatedProduct.DebitCredit.DEBIT,
-                            original_entries_count=items_count,
-                            consolidation_notes=f'Auto-created during existing data processing for {items_count} expense entries'
-                        )
-
-                        logger.info(f"✅ Created consolidated expense product for bill {analyzed_bill.id} with {items_count} entries (₹{total_amount})")
-
-                        # The consolidated row is built, but the voucher
-                        # does NOT open in consolidated mode.
-                        #
-                        # This used to flip the flag on, and the reason
-                        # given was that verify would otherwise delete
-                        # the rows as orphans. That is no longer true:
-                        # verify preserves them explicitly, for exactly
-                        # this layout switching. So the rows survive
-                        # with the flag off, and the toggle has
-                        # something to turn on when the operator wants
-                        # it — which is the point.
-
-                    except Exception as e:
-                        logger.error(f"❌ Error creating consolidated expense product for bill {analyzed_bill.id}: {str(e)}")
-                else:
-                    logger.info(f"ℹ️ Bill has only {len(created_products)} item - no consolidation needed")
-
-            # Update bill status
-            bill.status = TallyExpenseBill.BillStatus.ANALYSED
-            bill.process = True
-            bill.processing_error = ""
-            bill.save(update_fields=['status', 'process', 'processing_error'])
-
-            logger.info(f"Successfully processed existing expense analysis data for bill {bill.id}")
-            # Fill the round off right after analysis, the way the vendor
-            # and sales vouchers already do. These three only ever computed
-            # it on Verify, and Verify would not pass until the voucher
-            # balanced — so the operator was asked to fix a difference using
-            # a field that stayed blank until they had already fixed it.
-            #
-            # Fills a gap under ₹1, or the round off the invoice prints; any
-            # other mismatch still surfaces.
-            set_printed_round_off(
-                analyzed_bill, _to_decimal(existing_data.get('round_off', 0)),
-                TallyExpenseAnalyzedBill.DebitCredit.DEBIT,
-            )
-            try:
-                analyzed_bill.compute_round_off(keep_printed=True)
-            except Exception as round_off_err:
-                logger.warning(
-                    "Auto round-off failed for expense bill %s: %s",
-                    analyzed_bill.id, round_off_err,
-                )
-
-            return analyzed_bill
-
-    except Exception as e:
-        logger.error(f"Error processing existing expense analysis data: {str(e)}")
-        raise Exception(f"Error processing existing expense analysis data: {str(e)}")
+    """Rebuild from a stored payload — see ``journal_common``."""
+    return process_existing_journal_analysis_data(
+        bill, existing_data, organization, EXPENSE_FEED,
+    )
 
 
 # ============================================================================
@@ -2335,4 +2145,22 @@ EXPENSE_FEED = JournalFeed(
     analysed_model=TallyExpenseAnalyzedBill,
     update_analysed=lambda *a: update_analyzed_expense_bill_data(*a),
     structured_data=lambda *a: get_structured_expense_bill_data(*a),
+    party_attr="vendor",
+    product_model=TallyExpenseAnalyzedProduct,
+    consolidated_model=TallyExpenseConsolidatedProduct,
+    gst_line_model=TallyExpenseGstLine,
+    fk_name="expense_bill",
+    coa_ledger_type="expense_coa",
+    gst_direction="input",
+    line_side="debit",
+    party_side="credit",
+    sales_side=False,
+    route="journal-entry",
+    tds_side="credit",
+    has_tcs=True,
+    ownership_field="to",
+    category_default="General Expenses",
+    line_ledger_type="ADHOC",
+    has_reverse_charge=True,
+    party_from_document=True,
 )

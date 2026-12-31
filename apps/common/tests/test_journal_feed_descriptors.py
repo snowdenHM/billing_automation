@@ -125,8 +125,17 @@ class JournalFeedDescriptorTests(SimpleTestCase):
                     self.assertTrue(feed.items_key.startswith(feed.kind))
                 if feed.mode_attr:
                     self.assertTrue(feed.mode_attr.startswith(feed.kind))
+                # The route is the frontend's, not the feed's own name.
+                # The expense feed IS the Journal Entry screen — the
+                # permalink in the Tally narration has to match App.jsx
+                # or it 404s, which it once did.
+                expected_route = {
+                    "expense": "journal-entry",
+                    "payment": "payment-voucher",
+                    "receipt": "receipt-voucher",
+                }[feed.kind]
                 if feed.route:
-                    self.assertTrue(feed.route.startswith(feed.kind))
+                    self.assertEqual(feed.route, expected_route)
                 self.assertEqual(feed.code, feed.kind.upper())
                 self.assertEqual(feed.label, feed.kind.capitalize())
 
