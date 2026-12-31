@@ -32,7 +32,9 @@ from apps.common.maintenance import get_maintenance_state
 from apps.module.banking.models import BankStatement, BankTransaction
 from apps.module.tally.ledger_usage import _voucher_relations
 from apps.module.tally.models import Ledger, ParentLedger
-from apps.module.tally.serializers.bill_base import BaseTallyBillSerializer
+from apps.module.tally.serializers.bill_base import (
+    BaseBillDetailSerializer, BaseTallyBillSerializer,
+)
 from apps.module.tally.views.bill_move import MODULES
 from apps.module.zoho.models import (
     ExpenseBill, ExpenseZohoBill, JournalBill, JournalZohoBill, PaymentBill,
@@ -380,3 +382,116 @@ class BankingTransactionListBudgetTests(_ListBudgetBase):
                     self.client.get(
                         reverse("banking:transactions-list", args=[self.org.id]),
                     )
+
+
+# Measured, not guessed. Before the prefetch these were 21 at three lines
+# and 30 at twelve on every feed; a twelve-line journal voucher now costs 18
+# instead of 30. The journal feeds pay one more than the invoice ones.
+TALLY_DETAIL_QUERIES = {
+    "vendor": 17,
+    "sales": 17,
+    "expense": 18,
+    "payment": 18,
+    "receipt": 18,
+}
+
+TALLY_DETAIL_ROUTES = {
+    "vendor": "tally:vendor-bill-detail",
+    "sales": "tally:sales-bill-detail",
+    "expense": "tally:expense-bill-detail",
+    "payment": "tally:payment-voucher-detail",
+    "receipt": "tally:receipt-voucher-detail",
+}
+
+
+class TallyVoucherDetailBudgetTests(_ListBudgetBase):
+    """The detail endpoints, scaled by the number of lines on one bill.
+
+    The list budgets above scale by the number of bills; the detail page
+    renders exactly one, so an N+1 there hides behind the lines instead.
+    The detail serializer reads more per bill than the list one does —
+    the analysed header, the party, every line with its ledger, and the
+    ``suggestions`` block — so a per-line query is the shape to watch.
+
+    Same rule as the lists: the two sizes must be **equal**. The pinned
+    number only names a regression.
+    """
+
+    def seed_one_bill(self, key, lines):
+        """One analysed voucher of type *key* carrying *lines* lines."""
+        spec = MODULES[key]
+        spec["bill"].objects.filter(organization=self.org).delete()
+        field = "taxes" if spec["shape"] == "item" else "chart_of_accounts"
+        bill = spec["bill"].objects.create(
+            organization=self.org, status="Analysed",
+            bill_munshi_name="20260101TB00001", uploaded_by=self.user,
+        )
+        header = spec["analysed"].objects.create(
+            organization=self.org, selected_bill=bill,
+            bill_no="INV-1", total=Decimal("1180.00"),
+            igst=Decimal("180.00"),
+            **{spec["party"]: self.party},
+        )
+        for i in range(lines):
+            spec["product"].objects.create(
+                organization=self.org, item_details=f"Line {i}",
+                amount=Decimal("1000.00"),
+                **{
+                    spec["fk"]: header,
+                    # Alternating ledgers so the lines disagree, which is
+                    # the branch the party-default rule reads.
+                    field: self.line if i % 2 else self.other_line,
+                },
+            )
+        return bill
+
+    def detail_query_count(self, key, route, lines):
+        bill = self.seed_one_bill(key, lines)
+        url = reverse(route, args=[self.org.id, bill.id])
+        self.client.get(url)  # warm, for the reason in ``query_count``
+        with CaptureQueriesContext(connection) as ctx:
+            response = self.client.get(url)
+        self.assertEqual(response.status_code, 200, response.data)
+        return len(ctx.captured_queries)
+
+    def test_query_count_does_not_grow_with_the_number_of_lines(self):
+        for key, route in TALLY_DETAIL_ROUTES.items():
+            with self.subTest(voucher=key):
+                counts = {
+                    n: self.detail_query_count(key, route, n) for n in SIZES
+                }
+                self.assertEqual(
+                    counts[3], counts[12],
+                    f"{key} detail costs {counts[3]} queries for 3 lines and "
+                    f"{counts[12]} for 12 — one per line somewhere",
+                )
+
+    def test_query_count_is_pinned(self):
+        for key, route in TALLY_DETAIL_ROUTES.items():
+            for n in SIZES:
+                with self.subTest(voucher=key, lines=n):
+                    self.assertEqual(
+                        self.detail_query_count(key, route, n),
+                        TALLY_DETAIL_QUERIES[key],
+                    )
+
+    def test_body_is_byte_identical_without_the_prefetch(self):
+        """The prefetch is performance only: same bytes on the wire.
+
+        ``_header_queryset`` is reverted to the plain lookup it replaced
+        and both responses compared, so this is a proof rather than an
+        eyeballed diff.
+        """
+        def _plain(self_, obj):
+            return self_.analyzed_bill_model.objects.filter(selected_bill=obj)
+
+        for key, route in TALLY_DETAIL_ROUTES.items():
+            with self.subTest(voucher=key):
+                bill = self.seed_one_bill(key, 12)
+                url = reverse(route, args=[self.org.id, bill.id])
+                fast = self.client.get(url).content
+                with mock.patch.object(
+                    BaseBillDetailSerializer, "_header_queryset", _plain
+                ):
+                    plain = self.client.get(url).content
+                self.assertEqual(fast, plain)

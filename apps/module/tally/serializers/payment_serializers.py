@@ -236,7 +236,7 @@ class TallyPaymentBillDetailSerializer(BaseBillDetailSerializer):
 
     def get_analyzed_bill(self, obj):
         try:
-            analyzed_bill = TallyPaymentAnalyzedBill.objects.filter(selected_bill=obj).first()
+            analyzed_bill = self._header_queryset(obj).first()
             if analyzed_bill:
                 return TallyPaymentAnalyzedBillSerializer(analyzed_bill).data
         except Exception as e:

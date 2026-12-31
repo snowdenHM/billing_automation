@@ -530,13 +530,43 @@ class BaseBillDetailSerializer(serializers.ModelSerializer):
         'bill_belong_your_org', 'description',
     ]
 
+    def _header_queryset(self, obj):
+        """The analysed header for *obj*, with its lines and their ledger.
+
+        Without the prefetch each line costs a query for its own ledger,
+        so the detail page of a twelve-line bill paid nine more queries
+        than a three-line one. The line's ledger field is read off the
+        model rather than listed per subclass: it is ``taxes`` on the
+        invoice feeds and ``chart_of_accounts`` on the journal ones.
+        """
+        model = self.analyzed_bill_model
+        queryset = model.objects.filter(selected_bill=obj)
+        try:
+            from django.db.models import Prefetch
+
+            line_model = model._meta.get_field("products").related_model
+            names = {f.name for f in line_model._meta.get_fields()}
+            field = next(
+                (n for n in ("taxes", "chart_of_accounts") if n in names), None
+            )
+            if field:
+                queryset = queryset.prefetch_related(
+                    Prefetch(
+                        "products",
+                        queryset=line_model.objects.select_related(field),
+                    )
+                )
+        except Exception as exc:
+            logger.warning("Could not prefetch detail lines (%s)", exc)
+        return queryset
+
     def get_analyzed_bill(self, obj):
         """Get analyzed bill data if exists"""
         if not self.analyzed_bill_model or not self.analyzed_bill_serializer:
             return None
             
         try:
-            analyzed_bill = self.analyzed_bill_model.objects.filter(selected_bill=obj).first()
+            analyzed_bill = self._header_queryset(obj).first()
             if analyzed_bill:
                 try:
                     return self.analyzed_bill_serializer(analyzed_bill).data

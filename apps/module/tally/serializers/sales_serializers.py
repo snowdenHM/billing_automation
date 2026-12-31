@@ -276,7 +276,7 @@ class TallySalesBillDetailSerializer(BaseBillDetailSerializer):
     def get_analyzed_bill(self, obj):
         """Get analyzed bill data if exists"""
         try:
-            analyzed_bill = TallySalesAnalyzedBill.objects.filter(selected_bill=obj).first()
+            analyzed_bill = self._header_queryset(obj).first()
             if analyzed_bill:
                 try:
                     return TallySalesAnalyzedBillSerializer(analyzed_bill).data
