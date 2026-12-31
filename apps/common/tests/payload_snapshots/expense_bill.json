@@ -16,6 +16,13 @@
         "debit_or_credit": "debit",
         "ledger": "Office Expenses",
         "parent": "Indirect Expenses"
+      },
+      {
+        "amount": "1800.00",
+        "debit_or_credit": "debit",
+        "ledger": "IGST Input 18%",
+        "parent": "Duties & Taxes",
+        "rate": "18%"
       }
     ],
     "notes": "Bill from Frozen Supplier entered via BillMunshi http://localhost:5173/tally/journal-entry/<id>",

@@ -95,7 +95,8 @@ class SyncTests(SyncTestBase):
         self._import([odd])
         response = self.act("sync", *self.rows())
         self.assertEqual(response.data["queued"], 0)
-        self.assertIn("differ by 500.50", response.data["blocked"][0]["reason"])
+        self.assertIn("unbalanced", response.data["blocked"][0]["reason"])
+        self.assertIn("500.50", response.data["blocked"][0]["reason"])
         self.assertEqual(self.listing()[0]["sync_state"], "Analysed")
 
     def test_an_analysed_voucher_is_queued_as_it_stands(self):

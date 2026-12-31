@@ -21,6 +21,7 @@ from rest_framework.test import APITestCase
 
 from apps.module.tally.models import (
     Ledger, ParentLedger,
+    TallyExpenseAnalyzedBill, TallyExpenseAnalyzedProduct, TallyExpenseBill,
     TallyPaymentAnalyzedBill, TallyPaymentAnalyzedProduct, TallyPaymentBill,
     TallyReceiptAnalyzedBill, TallyReceiptAnalyzedProduct, TallyReceiptBill,
 )
@@ -61,8 +62,30 @@ class JournalSyncPreflightTests(APITestCase):
     def setUp(self):
         self.client.force_authenticate(user=self.user)
 
-    def _build(self, kind, *, line_amount):
+    def _build(self, kind, *, line_amount, line_ledger=...):
         """A VERIFIED voucher whose party row and line need not agree."""
+        if line_ledger is ...:
+            line_ledger = self.line_ledger
+
+        if kind == "expense":
+            bill = TallyExpenseBill.objects.create(
+                organization=self.org, bill_munshi_name=f"EXP-PRE-{line_amount}",
+                uploaded_by=self.user, process=True,
+                status=TallyExpenseBill.BillStatus.VERIFIED,
+            )
+            analyzed = TallyExpenseAnalyzedBill(
+                selected_bill=bill, organization=self.org, bill_no="JV-PRE",
+                total=Decimal("1000"), vendor=self.party,
+                vendor_amount=Decimal("1000"), vendor_debit_or_credit="credit",
+            )
+            analyzed.save(skip_validation=True)
+            TallyExpenseAnalyzedProduct.objects.create(
+                expense_bill=analyzed, organization=self.org,
+                item_details="Rent", chart_of_accounts=line_ledger,
+                amount=Decimal(line_amount), debit_or_credit="debit",
+            )
+            return bill, "tally:expense-bill-sync"
+
         if kind == "payment":
             bill = TallyPaymentBill.objects.create(
                 organization=self.org, bill_munshi_name=f"PAY-PRE-{line_amount}",
@@ -77,7 +100,7 @@ class JournalSyncPreflightTests(APITestCase):
             analyzed.save(skip_validation=True)
             TallyPaymentAnalyzedProduct.objects.create(
                 payment_bill=analyzed, organization=self.org,
-                item_details="Rent", chart_of_accounts=self.line_ledger,
+                item_details="Rent", chart_of_accounts=line_ledger,
                 amount=Decimal(line_amount), debit_or_credit="debit",
             )
             return bill, "tally:payment-voucher-sync"
@@ -95,7 +118,7 @@ class JournalSyncPreflightTests(APITestCase):
         analyzed.save(skip_validation=True)
         TallyReceiptAnalyzedProduct.objects.create(
             receipt_bill=analyzed, organization=self.org,
-            item_details="Consulting", chart_of_accounts=self.line_ledger,
+            item_details="Consulting", chart_of_accounts=line_ledger,
             amount=Decimal(line_amount), debit_or_credit="credit",
         )
         return bill, "tally:receipt-voucher-sync"
@@ -107,7 +130,7 @@ class JournalSyncPreflightTests(APITestCase):
         )
 
     def test_an_unbalanced_voucher_is_refused_and_stays_verified(self):
-        for kind in ("payment", "receipt"):
+        for kind in ("expense", "payment", "receipt"):
             with self.subTest(feed=kind):
                 bill, url_name = self._build(kind, line_amount="700")
                 response = self._sync(bill, url_name)
@@ -130,7 +153,7 @@ class JournalSyncPreflightTests(APITestCase):
 
     def test_a_balanced_voucher_goes_through(self):
         """The guard must not refuse a voucher Tally would accept."""
-        for kind in ("payment", "receipt"):
+        for kind in ("expense", "payment", "receipt"):
             with self.subTest(feed=kind):
                 bill, url_name = self._build(kind, line_amount="1000")
                 response = self._sync(bill, url_name)
@@ -141,3 +164,31 @@ class JournalSyncPreflightTests(APITestCase):
                     bill.tally_synced,
                     "only Tally's own callback may confirm a posting",
                 )
+
+    def test_a_line_without_a_ledger_is_refused_not_dropped(self):
+        """The line used to fall out of the payload without a word.
+
+        The voucher then reached Tally one line short, Tally refused the
+        import, and the operator saw nothing but a failed sync.
+        """
+        for kind in ("expense", "payment", "receipt"):
+            with self.subTest(feed=kind):
+                bill, url_name = self._build(
+                    kind, line_amount="1000", line_ledger=None,
+                )
+                response = self._sync(bill, url_name)
+
+                self.assertEqual(
+                    response.status_code, 422,
+                    "a line with an amount but no ledger was dropped from "
+                    "the payload instead of refused",
+                )
+                self.assertEqual(
+                    response.data["error_code"], "SYNC_PAYLOAD_INVALID",
+                )
+                self.assertIn(
+                    "no Chart of Accounts ledger", response.data["message"],
+                )
+
+                bill.refresh_from_db()
+                self.assertEqual(bill.status, type(bill).BillStatus.VERIFIED)

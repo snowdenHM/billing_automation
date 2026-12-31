@@ -151,6 +151,14 @@ class TallyPayloadIsFrozenTests(TestCase):
             item_details="Office supplies", chart_of_accounts=self.expense,
             amount=Decimal("10000.00"), debit_or_credit="debit",
         )
+        # This voucher totals its GST from the lines, not from the header.
+        # Without it the frozen voucher does not balance: the party row
+        # carries the GST but no tax row does.
+        m.TallyExpenseGstLine.objects.create(
+            organization=self.org, expense_bill=analysed, rate="18%",
+            tax_type="IGST", amount=Decimal("1800.00"), ledger=self.igst,
+            debit_or_credit="debit",
+        )
         return analysed
 
     def _payment_voucher(self):

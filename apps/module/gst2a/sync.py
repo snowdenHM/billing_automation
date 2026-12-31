@@ -116,14 +116,6 @@ def _voucher_problem(bill, analyzed_bill, organization):
     ledgers = prepared["data"]["ledgers"]
     if any(entry["ledger"] == NO_LEDGER for entry in ledgers):
         return "An amount on the voucher has no ledger. Open it and pick one."
-    # The journal feed does not check this itself.
-    if kind == "tallyexpensebill":
-        gap = sum(
-            Decimal(e["amount"]) * (1 if e["debit_or_credit"] == "debit" else -1)
-            for e in ledgers
-        )
-        if gap:
-            return f"Debit and credit differ by {abs(gap)}. Open the voucher to correct it."
     return None
 
 

@@ -1000,14 +1000,22 @@ def prepare_expense_sync_data(analyzed_bill, organization):
             "debit_or_credit": _dc(analyzed_bill.vendor_debit_or_credit or "credit"),
         })
 
-    # Expense item lines — booked against the chart-of-accounts ledger
-    # with explicit DR/CR. Skip rows with zero amount or no ledger.
+    # Journal lines — booked against the chart-of-accounts ledger using
+    # the line's own stored DR/CR. A row with a real amount but no COA
+    # used to drop out of the payload in silence, leaving the voucher
+    # short and Tally refusing the import with nothing on screen to say
+    # why. The other four feeds refuse to build a partial payload; this
+    # one now does too.
+    missing_coa = []
     for line in source_lines:
         amt = _money(getattr(line, 'amount', 0))
         if amt == 0:
             continue
         coa = getattr(line, 'chart_of_accounts', None)
         if not coa:
+            missing_coa.append(
+                getattr(line, 'item_details', None) or str(getattr(line, 'id', 'unknown'))
+            )
             continue
         ledgers_payload.append({
             "amount": _fmt_money(amt),
@@ -1016,6 +1024,14 @@ def prepare_expense_sync_data(analyzed_bill, organization):
                if EXPENSE_BILL_EMIT_LEDGER_EXTRAS else {}),
             "debit_or_credit": _dc(getattr(line, 'debit_or_credit', 'debit')),
         })
+
+    if missing_coa:
+        raise ValueError(
+            "Cannot build expense sync payload — the following line(s) "
+            "have an amount but no Chart of Accounts ledger picked, which "
+            "would leave the Tally voucher unbalanced: "
+            + ", ".join(missing_coa)
+        )
 
     # GST lines — multi-rate support. Each ``TallyExpenseGstLine`` row
     # becomes one ``<ledger>`` entry inside ``<ledgers>``. Mixed-rate
@@ -1076,6 +1092,30 @@ def prepare_expense_sync_data(analyzed_bill, organization):
             )} if EXPENSE_BILL_EMIT_LEDGER_EXTRAS else {}),
             "debit_or_credit": _dc(dc),
         })
+
+    # Balance guard. Tally rejects a voucher whose debits and credits do
+    # not match, and a silently-unbalanced payload is very hard to debug
+    # from the Tally side (the connector just reports a generic import
+    # failure). Fail loudly here instead — the sync endpoint turns this
+    # into a user-facing message, and the sync-list view skips the bill
+    # rather than shipping a bad payload. The other four feeds have had
+    # this; the Journal Entry was the one that did not, so an unbalanced
+    # entry went to Tally and failed there.
+    _debits = sum(
+        _money(e["amount"]) for e in ledgers_payload
+        if e.get("debit_or_credit") == "debit"
+    )
+    _credits = sum(
+        _money(e["amount"]) for e in ledgers_payload
+        if e.get("debit_or_credit") == "credit"
+    )
+    if _debits != _credits:
+        raise ValueError(
+            "Cannot build expense sync payload — the voucher is unbalanced: "
+            f"debits ₹{_debits:.2f} vs credits ₹{_credits:.2f} "
+            f"(difference ₹{abs(_debits - _credits):.2f}). "
+            "Check the Dr/Cr type on the expense, GST and Vendor rows."
+        )
 
     bill_data = {
         # ``id`` is the BillMunshi bill UUID. The Tally TCP / TDL connector
