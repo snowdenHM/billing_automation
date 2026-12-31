@@ -202,6 +202,37 @@ def _mismatch_message(check_field, bill_type, party_name, party_gst) -> str:
     )
 
 
+def _wrong_feed_note(json_data, organization, check_field, bill_type) -> str:
+    """"...so this looks like a purchase bill", when it does.
+
+    A bill that fails its own side but names the organisation on the
+    *other* one is not a stranger's document — it is this organisation's
+    document in the wrong feed. The production data is mostly this: of
+    thirteen sales vouchers flagged external, eleven named the
+    organisation as the buyer, so they were purchase bills uploaded to
+    the sales screen. "Doesn't agree with the organization name" is true
+    of those and tells the operator nothing they can act on.
+
+    Empty counts as no match here whatever the caller's ``allow_empty``
+    says: a bill with no ``from`` at all must not be announced as one the
+    organisation issued.
+    """
+    other = "to" if check_field == "from" else "from"
+    try:
+        matched = validate_bill_ownership(
+            json_data, organization,
+            check_field=other, allow_empty=False, bill_type=bill_type,
+            _explain_other=False,
+        )["is_valid"]
+    except Exception:
+        return ""
+    if not matched:
+        return ""
+    if other == "to":
+        return " — your organization is the buyer, so this looks like a purchase bill."
+    return " — your organization is the seller, so this looks like a sales bill."
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -213,6 +244,7 @@ def validate_bill_ownership(
     check_field: str = "to",
     allow_empty: bool = False,
     bill_type: str = "bill",
+    _explain_other: bool = True,
 ) -> dict:
     """
     Validate whether a bill belongs to *organization*.
@@ -370,6 +402,10 @@ def validate_bill_ownership(
             reason = _mismatch_message(
                 check_field, bill_type, party_name, party_gst,
             )
+            if _explain_other:
+                reason += _wrong_feed_note(
+                    json_data, organization, check_field, bill_type,
+                )
 
         return {
             "is_valid": is_valid,
