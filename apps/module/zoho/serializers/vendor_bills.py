@@ -147,7 +147,7 @@ class VendorZohoBillSerializer(OrgLookupMixin, serializers.ModelSerializer):
             "id", "selectBill", "vendor", "bill_no", "bill_date", "due_date", "total",
             "discount_type", "discount", "discount_amount", "discount_account",
             "adjustment_amount", "adjustment_description",
-            "igst", "cgst", "sgst", "tds_tcs_id", "is_tax", "note", "consolidate",
+            "igst", "cgst", "sgst", "tds_tcs_id", "is_tax", "note", "consolidate", "lines_include_gst",
             "created_at", "products",
         ]
         read_only_fields = ["id", "selectBill", "created_at", "discount_amount"]

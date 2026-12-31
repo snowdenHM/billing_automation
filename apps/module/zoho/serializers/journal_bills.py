@@ -142,7 +142,7 @@ class JournalZohoBillSerializer(OrgLookupMixin, serializers.ModelSerializer):
             "total", "igst", "igst_coa", "igst_debit_or_credit",
             "cgst", "cgst_coa", "cgst_debit_or_credit",
             "sgst", "sgst_coa", "sgst_debit_or_credit",
-            "note", "consolidate", "created_at", "products",
+            "note", "consolidate", "lines_include_gst", "created_at", "products",
         ]
         read_only_fields = ["id", "selectBill", "created_at"]
 

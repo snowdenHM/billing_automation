@@ -17,6 +17,7 @@ from apps.common.pagination import DefaultPagination
 from apps.common.utils import get_organization_from_request
 from apps.common.models import BillActivity
 from apps.common.services.activity import record_activity
+from apps.common.services.duplicate_detection import update_bill_duplicate_metadata
 from apps.subscriptions.services.quota import (
     quota_denied_response, record_bills_uploaded,
 )
@@ -60,7 +61,7 @@ def zoho_bills_list_base(request, org_id, *, bill_model, list_serializer):
         bills, request.query_params.get('search'), name_field='billmunshiName'
     )
 
-    bills = bills.select_related('uploaded_by').order_by('-created_at')
+    bills = bills.select_related('uploaded_by', 'organization').order_by('-created_at')
 
     paginator = DefaultPagination()
     paginated_bills = paginator.paginate_queryset(bills, request)
@@ -561,6 +562,8 @@ def zoho_bills_upload_base(
                     create_objects_fn(bill, analyzed_data, organization)
 
                     is_duplicate, duplicate_bills, max_similarity = check_duplicate_fn(bill, organization)
+                    # Kept on the bill, so opening it warns as well.
+                    update_bill_duplicate_metadata(bill, duplicate_bills, max_similarity)
 
                     analysis_result = {
                         'bill_id': str(bill.id),
@@ -736,6 +739,8 @@ def zoho_bill_analyze_base(
         create_objects_fn(bill, analyzed_data, organization)
 
         is_duplicate, duplicate_bills, max_similarity = check_duplicate_fn(bill, organization)
+        # Kept on the bill, so opening it warns as well.
+        update_bill_duplicate_metadata(bill, duplicate_bills, max_similarity)
 
         response_data = {
             "detail": f"{label} bill analyzed successfully",

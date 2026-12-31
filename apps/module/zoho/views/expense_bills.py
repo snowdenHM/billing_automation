@@ -458,6 +458,10 @@ def expense_bill_sync_view(request, org_id, bill_id):
             "line_items": line_items,
         }
 
+        # Sent only when on, so every other expense posts exactly as before.
+        if zoho_bill.lines_include_gst:
+            expense_data["is_inclusive_tax"] = True
+
         logger.info(f"[EXPENSE SYNC] Syncing bill {bill_id} with {len(line_items)} line items")
 
         # Call Zoho API

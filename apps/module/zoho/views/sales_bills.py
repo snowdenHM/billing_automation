@@ -86,6 +86,7 @@ from .helpers import (
     find_zoho_customer_ledger_enhanced,
     get_zoho_credentials,
     refresh_zoho_access_token,
+    zoho_api_base,
 )
 
 logger = logging.getLogger(__name__)
@@ -459,6 +460,10 @@ def build_sales_invoice_payload(zoho_bill):
         else:
             payload["discount"] = float(zoho_bill.discount)
             payload["is_discount_before_tax"] = False
+
+    # Sent only when on, so every other invoice posts exactly as before.
+    if zoho_bill.lines_include_gst:
+        payload["is_inclusive_tax"] = True
 
     if zoho_bill.adjustment_amount:
         payload["adjustment"] = float(zoho_bill.adjustment_amount)

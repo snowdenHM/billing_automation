@@ -40,10 +40,70 @@ class OrgLookupMixin:
 
 
 # ---------------------------------------------------------------------------
+# Does this bill belong to the organisation?
+# ---------------------------------------------------------------------------
+
+# The party on the bill that should be the organisation itself, and what
+# the mismatch message calls the bill. Same sides as each type's own view.
+OWNERSHIP_PARTY = {
+    "VendorBill": ("to", "vendor bill"),
+    "ExpenseBill": ("to", "expense bill"),
+    "JournalBill": ("to", "journal bill"),
+    "PaymentBill": ("to", "payment bill"),
+    "SalesBill": ("from", "sales invoice"),
+    "ReceiptBill": ("from", "receipt bill"),
+}
+
+
+def bill_ownership(bill):
+    """``(belongs, reason)`` for a Zoho bill, settled on read.
+
+    The stored flag cannot be sent as it is: it starts out False, so an
+    unread bill looks like somebody else's, and payment and receipt
+    vouchers never set it at all. A bill stored as belonging stays so.
+    """
+    if bill.bill_belong_your_org or not isinstance(bill.analysed_data, dict) \
+            or not bill.analysed_data or not bill.organization:
+        return True, bill.description
+
+    # The vendor analysis found the buyer's GST number on one of the
+    # organisation's own suppliers; its own reason says so.
+    if "belongs to existing vendor" in (bill.description or ""):
+        return False, bill.description
+
+    from apps.common.services.ownership import validate_bill_ownership
+
+    check_field, bill_type = OWNERSHIP_PARTY.get(
+        type(bill).__name__, ("to", "bill"),
+    )
+    result = validate_bill_ownership(
+        bill.analysed_data, bill.organization,
+        check_field=check_field, allow_empty=True, bill_type=bill_type,
+    )
+    if "error" in result["validation_details"]:
+        # Unreadable party details are no reason to call it external.
+        return True, bill.description
+    return bool(result["is_valid"]), result["reason"]
+
+
+class BillOwnershipMixin(serializers.Serializer):
+    """The same ownership answer on the list and on the bill itself."""
+
+    bill_belong_your_org = serializers.SerializerMethodField()
+    description = serializers.SerializerMethodField()
+
+    def get_bill_belong_your_org(self, obj) -> bool:
+        return bill_ownership(obj)[0]
+
+    def get_description(self, obj) -> str:
+        return bill_ownership(obj)[1]
+
+
+# ---------------------------------------------------------------------------
 # Bill list serializer base
 # ---------------------------------------------------------------------------
 
-class BaseZohoBillListSerializer(serializers.ModelSerializer):
+class BaseZohoBillListSerializer(BillOwnershipMixin, serializers.ModelSerializer):
     """
     Listing serializer shared by all three Zoho bill types.
 
@@ -101,7 +161,7 @@ class BaseZohoBillListSerializer(serializers.ModelSerializer):
 # Bill detail serializer base
 # ---------------------------------------------------------------------------
 
-class BaseZohoBillDetailSerializer(serializers.Serializer):
+class BaseZohoBillDetailSerializer(BillOwnershipMixin, serializers.Serializer):
     """
     Detail serializer shared by all three Zoho bill types.
 
@@ -124,6 +184,12 @@ class BaseZohoBillDetailSerializer(serializers.Serializer):
     update_at = serializers.DateTimeField(read_only=True)
     analysed_data = serializers.JSONField(read_only=True)
     zoho_bill = serializers.SerializerMethodField()
+    # Both warnings the page shows before Verify; the ownership half
+    # comes from the mixin.
+    is_duplicate = serializers.BooleanField(read_only=True)
+    duplicate_description = serializers.CharField(read_only=True)
+    duplicate_score = serializers.FloatField(read_only=True)
+    duplicate_matched_bills = serializers.JSONField(read_only=True)
     next_bill = serializers.CharField(read_only=True, allow_null=True)
     previous_bill = serializers.CharField(read_only=True, allow_null=True)
     # Correction N3: what this organisation picks for this party, for

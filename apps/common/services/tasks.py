@@ -169,7 +169,9 @@ def build_duplicate_metadata(duplicate_bills, *, max_entries: int = 3, include_u
         dup_bill = dup_data["bill"]
         info = {
             "bill_id": str(dup_bill.id),
-            "bill_name": getattr(dup_bill, "bill_munshi_name", ""),
+            # Zoho's upload models spell it in camel case.
+            "bill_name": getattr(dup_bill, "bill_munshi_name", "")
+                         or getattr(dup_bill, "billmunshiName", ""),
             "invoice_number": dup_data.get("invoice_number", "N/A"),
             "vendor_name": dup_data.get("vendor_name", "N/A"),
             "total": dup_data.get("total", 0),

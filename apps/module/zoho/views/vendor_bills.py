@@ -627,7 +627,7 @@ def vendor_bills_list_view(request, org_id):
         bills, request.query_params.get('search'), name_field='billmunshiName'
     )
 
-    bills = bills.select_related('uploaded_by').order_by('-created_at')
+    bills = bills.select_related('uploaded_by', 'organization').order_by('-created_at')
 
     # Apply pagination
     paginator = DefaultPagination()
@@ -1839,6 +1839,10 @@ def vendor_bill_sync_view(request, org_id, bill_id):
             reverse_charge = True
         if reverse_charge:
             bill_data['is_reverse_charge_applied'] = True
+
+        # Sent only when on, so every other bill posts exactly as before.
+        if zoho_bill.lines_include_gst:
+            bill_data['is_inclusive_tax'] = True
 
         # Add due date if provided
         if due_date_str:

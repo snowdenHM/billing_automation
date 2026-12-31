@@ -113,7 +113,7 @@ class ExpenseZohoBillSerializer(OrgLookupMixin, serializers.ModelSerializer):
         model = ExpenseZohoBill
         fields = [
             "id", "selectBill", "vendor", "bill_no", "bill_date", "due_date", "total",
-            "chart_of_accounts", "igst", "cgst", "sgst", "note", "consolidate",
+            "chart_of_accounts", "igst", "cgst", "sgst", "note", "consolidate", "lines_include_gst",
             "created_at", "products",
         ]
         read_only_fields = ["id", "selectBill", "created_at"]

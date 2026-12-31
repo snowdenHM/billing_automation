@@ -565,6 +565,12 @@ class VendorZohoBill(BaseTeamModel):
         help_text="If True, sync as single consolidated line item. If False, sync all individual line items."
     )
 
+    # Correction: the client's bills quote rates with the tax inside.
+    lines_include_gst = models.BooleanField(
+        default=False,
+        help_text="If True, the line amounts already contain GST.",
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -868,6 +874,12 @@ class JournalZohoBill(BaseTeamModel):
         help_text="If True, sync as single consolidated journal entry. If False, sync all individual entries."
     )
 
+    # Correction: the client's bills quote rates with the tax inside.
+    lines_include_gst = models.BooleanField(
+        default=False,
+        help_text="If True, the line amounts already contain GST.",
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -1111,6 +1123,12 @@ class ExpenseZohoBill(BaseTeamModel):
     consolidate = models.BooleanField(
         default=False,
         help_text="If True, sync as single consolidated expense entry. If False, sync all individual entries."
+    )
+
+    # Correction: the client's bills quote rates with the tax inside.
+    lines_include_gst = models.BooleanField(
+        default=False,
+        help_text="If True, the line amounts already contain GST.",
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
@@ -1406,6 +1424,12 @@ class SalesZohoBill(BaseTeamModel):
     consolidate = models.BooleanField(
         default=False,
         help_text="If True, sync as single consolidated line item. If False, sync all individual line items.",
+    )
+
+    # Correction: the client's bills quote rates with the tax inside.
+    lines_include_gst = models.BooleanField(
+        default=False,
+        help_text="If True, the line amounts already contain GST.",
     )
 
     created_at = models.DateTimeField(auto_now_add=True)
